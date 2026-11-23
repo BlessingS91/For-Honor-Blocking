@@ -685,6 +685,12 @@ namespace Settings {
 
     }
 
+    void ApplyRuntimeLogging() {
+        if (const auto log = spdlog::default_logger()) {
+            log->set_level(debugLogging ? spdlog::level::info : spdlog::level::off);
+        }
+    }
+
     // ============================================================================
 
     // SAVE SETTINGS TO INI
@@ -786,6 +792,7 @@ namespace Settings {
 
         SaveHudNpc();
 
+        ApplyRuntimeLogging();
     }
 
     // ============================================================================
@@ -822,7 +829,7 @@ namespace Settings {
 
         staminaDagger = 6.0f;
 
-        staminaOneHandAxe = 11.0f;
+        staminaOneHandAxe = 10.0f;
 
         staminaMace = 12.0f;
 
@@ -836,7 +843,7 @@ namespace Settings {
 
         staminaStaff = 4.0f;
 
-        staminaUnarmed = 5.0f;
+        staminaUnarmed = 2.0f;
 
         staminaOther = 10.0f;
 

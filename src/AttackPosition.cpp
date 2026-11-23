@@ -293,26 +293,18 @@ namespace {
         if (screen.height == 0) return 1.0f;
         return std::clamp(static_cast<float>(screen.height) / 1080.0f, 0.5f, 4.0f);
     }
-    // Visual-only diagnostic. Log a change of HUD outcome immediately and
-    // repeat unchanged outcomes no more than once per 350ms per NPC.
+    // Visual-only diagnostic. Only log when an NPC HUD outcome changes.
     void LogNpcHudDecision(RE::Actor* actor, std::string_view outcome, std::int32_t direction) {
-        if (!actor) return;
-        using Clock = std::chrono::steady_clock;
+        if (!actor || !Settings::debugLogging) return;
         static std::mutex logMutex;
-        static std::unordered_map<RE::FormID, std::pair<std::string_view, Clock::time_point>> lastByActor;
-        const auto now = Clock::now();
+        static std::unordered_map<RE::FormID, std::string_view> lastByActor;
         {
             std::scoped_lock lock(logMutex);
             auto& last = lastByActor[actor->GetFormID()];
-            if (last.first == outcome && now - last.second < std::chrono::milliseconds(350)) return;
-            last = {outcome, now};
+            if (last == outcome) return;
+            last = outcome;
         }
-        const auto target = actor->GetActorRuntimeData().currentCombatTarget.get();
-        const auto* player = RE::PlayerCharacter::GetSingleton();
-        SKSE::log::info(
-            "[NPC TARGET DEBUG] HUD {} actor={:08X} direction={} inCombat={} target={:08X} targetsPlayer={}",
-            outcome, actor->GetFormID(), direction, actor->IsInCombat(),
-            target ? target->GetFormID() : 0, player && target && target.get() == player);
+        SKSE::log::info("[HUD] npc={:08X} {} dir={}", actor->GetFormID(), outcome, direction);
     }
     void AppendWarning(RE::Actor* actor, RE::PlayerCharacter* player, float resolutionScale,
                        std::vector<AttackWarningVisual>& warnings) {
@@ -428,7 +420,7 @@ void AttackPosition::ResetAttackDirection(RE::Actor* a_actor) {
     // An already ended attack cannot send another graph write or End update.
     if (hadAssignedDirection) {
         const bool graphUpdated = a_actor->SetGraphVariableInt(kAttackDirectionVariable, 0);
-        SKSE::log::info("[Attack Direction] End actor={:08X} graphUpdated={}", a_actor->GetFormID(), graphUpdated);
+        SKSE::log::debug("[DIR] end actor={:08X} graph={}", a_actor->GetFormID(), graphUpdated);
     }
 }
 void AttackPosition::ResolveAttackDirection(RE::Actor* a_actor, bool a_leftHand) {
@@ -502,15 +494,14 @@ void AttackPosition::ResolveAttackDirection(RE::Actor* a_actor, bool a_leftHand)
     const auto targetHandle = a_actor->GetActorRuntimeData().currentCombatTarget.get();
     auto* target = targetHandle.get();
     if (!target || target == a_actor || !target->Is3DLoaded()) {
-        SKSE::log::info("[Attack Direction] RESOLVE_NO_TARGET actor={:08X} isPlayer={} inCombat={}",
-                        actorID, a_actor->IsPlayerRef(), a_actor->IsInCombat());
+        SKSE::log::debug("[DIR] no target actor={:08X}", actorID);
         a_actor->SetGraphVariableInt(kAttackDirectionVariable, 0);
         return;
     }
     const auto sample = GetTrackedPositionRelativeToReference(a_actor, target, a_leftHand);
     if (!sample) {
-        SKSE::log::info("[Attack Direction] Resolve failed actor={:08X}: {} tracking position not found.",
-                        a_actor->GetFormID(), a_leftHand ? "left" : "right");
+        SKSE::log::debug("[DIR] tracking unavailable actor={:08X} hand={}",
+                         actorID, a_leftHand ? "L" : "R");
         return;
     }
     const auto headHeightAboveChest = GetTargetHeadHeightAboveChest(target);
@@ -525,25 +516,11 @@ void AttackPosition::ResolveAttackDirection(RE::Actor* a_actor, bool a_leftHand)
         if (!a_actor->IsPlayerRef()) g_activeWarnings[actorID] = a_actor->GetHandle();
     }
     const bool graphUpdated = a_actor->SetGraphVariableInt(kAttackDirectionVariable, direction);
-    if (!a_actor->IsPlayerRef()) {
-        const auto target = a_actor->GetActorRuntimeData().currentCombatTarget.get();
-        const auto* player = RE::PlayerCharacter::GetSingleton();
-        SKSE::log::info(
-            "[NPC TARGET DEBUG] RESOLVED actor={:08X} direction={} "
-            "inCombat={} target={:08X} targetsPlayer={} graphUpdated={}",
-            a_actor->GetFormID(), direction, a_actor->IsInCombat(), target ? target->GetFormID() : 0,
-            target && target.get() == player, graphUpdated);
+    if (Settings::debugLogging) {
+        SKSE::log::info("[DIR] {} {:08X}->{:08X} hand={} dir={} graph={}",
+                        a_actor->IsPlayerRef() ? "P" : "N", actorID, target->GetFormID(),
+                        a_leftHand ? "L" : "R", direction, graphUpdated);
     }
-    SKSE::log::info(
-        "[Attack Direction] {} {:08X} target={:08X}: hand={} source={} relativeX={:.2f} relativeY={:.2f} "
-        "heightAboveChest={:.2f} headAvailable={} heightAboveHead={:.2f} "
-        "topHeightOffset={:.2f} topCenterHalfWidth={:.2f} direction={} graphUpdated={}.",
-        a_actor->IsPlayerRef() ? "Player" : "NPC", a_actor->GetFormID(), target->GetFormID(), a_leftHand ? "L" : "R",
-        sample->usedWeaponTip ? "weapon-tip" : "hand", sample->relativePosition.x, sample->relativePosition.y,
-        sample->relativePosition.z, headHeightAboveChest.has_value(),
-        headHeightAboveChest ? sample->relativePosition.z - *headHeightAboveChest : 0.0f,
-        AttackTrackingMode::topHeadHeightOffset.load(std::memory_order_relaxed),
-        AttackTrackingMode::topCenterHalfWidth.load(std::memory_order_relaxed), direction, graphUpdated);
 }
 RE::BSEventNotifyControl AttackPosition::NpcCycleSink::ProcessEvent(const RE::BSAnimationGraphEvent* a_event,
                                                                     RE::BSTEventSource<RE::BSAnimationGraphEvent>*) {
@@ -696,7 +673,7 @@ void AttackPosition::RegisterSink(RE::Actor* a_actor) {
         }
     }
     if (!registered) QueueRegistration(a_actor);
-    SKSE::log::info("[NPC TARGET DEBUG] REGISTER actor={:08X} success={}", id, registered);
+    SKSE::log::debug("[NPC] sink actor={:08X} registered={}", id, registered);
 }
 void AttackPosition::UnregisterSink(RE::Actor* a_actor) {
     if (!a_actor || a_actor->IsPlayerRef()) return;

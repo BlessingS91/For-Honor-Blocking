@@ -17,10 +17,13 @@
 using namespace RE;
 using namespace SKSE;
 extern "C" IMAGE_DOS_HEADER __ImageBase;
+// Live bindings from BlockKey.cpp; keep the special chord synchronized with
+// SimpleBlock.ini and changes made through the in-game input menu.
+extern "C" std::uint32_t SimpleBlock_GetBlockBinding(bool a_controller);
+extern "C" std::uint32_t SimpleBlock_GetBlockModifier();
 namespace {
     using InputEvents = InputEvent*;
     constexpr uint32_t kDefaultAltPowerAttackKey = 257;      // Mouse Right
-    constexpr uint32_t kDefaultAltLeftPowerAttackKey = 259;  // Mouse Button 4
     constexpr uint32_t kKeyDisabled = 0;                     // 0 = key disabled
     constexpr uint32_t kModifierNone = 0;                    // 0 = no modifier
     constexpr uint32_t kMacroNumKeyboardKeys = 256;
@@ -35,14 +38,8 @@ namespace {
     enum class CaptureTarget : uint32_t {
         kNone = 0,
         kRightKey,
-        kLeftKey,
-        kDualKey,
         kRightGamepadKey,
-        kLeftGamepadKey,
-        kDualGamepadKey,
         kRightMod,
-        kLeftMod,
-        kDualMod,
     };
     // Skyrim gamepad button IDs (from ButtonEvent::GetIDCode for kGamepad device).
     // These match the values the game engine uses internally regardless of controller type,
@@ -66,8 +63,6 @@ namespace {
     constexpr const wchar_t* kPrimaryConfigFileName = L"SimplePowerAttack.ini";
     const TaskInterface* g_task = nullptr;
     BGSAction* g_rightPowerAttackAction = nullptr;
-    BGSAction* g_leftPowerAttackAction = nullptr;
-    BGSAction* g_dualPowerAttackAction = nullptr;
     BGSAction* g_rightAttackAction = nullptr;
     BGSAction* g_leftAttackAction = nullptr;
     // ============================================================================
@@ -77,33 +72,15 @@ namespace {
     std::atomic<uint32_t> g_altPowerAttackKey = kDefaultAltPowerAttackKey;
     uint32_t g_pendingAltPowerAttackKey = kDefaultAltPowerAttackKey;
     bool g_hasUnsavedKeyChange = false;
-    std::atomic<uint32_t> g_altLeftPowerAttackKey = kDefaultAltLeftPowerAttackKey;
-    uint32_t g_pendingAltLeftPowerAttackKey = kDefaultAltLeftPowerAttackKey;
-    bool g_hasUnsavedLeftKeyChange = false;
-    std::atomic<uint32_t> g_altDualPowerAttackKey = kKeyDisabled;
-    uint32_t g_pendingAltDualPowerAttackKey = kKeyDisabled;
-    bool g_hasUnsavedDualKeyChange = false;
-    // Optional second binding for each action. Both device bindings stay active.
+    // Keyboard/mouse and controller bindings stay active simultaneously.
     std::atomic<uint32_t> g_rightGamepadPowerAttackKey{kKeyDisabled};
     uint32_t g_pendingRightGamepadPowerAttackKey = kKeyDisabled;
     bool g_hasUnsavedRightGamepadKeyChange = false;
-    std::atomic<uint32_t> g_leftGamepadPowerAttackKey{kKeyDisabled};
-    uint32_t g_pendingLeftGamepadPowerAttackKey = kKeyDisabled;
-    bool g_hasUnsavedLeftGamepadKeyChange = false;
-    std::atomic<uint32_t> g_dualGamepadPowerAttackKey{kKeyDisabled};
-    uint32_t g_pendingDualGamepadPowerAttackKey = kKeyDisabled;
-    bool g_hasUnsavedDualGamepadKeyChange = false;
-    // Retain the original modifier slots for keyboard/mouse bindings only.
+    // The modifier applies to the keyboard/mouse binding only.
     // Controller buttons bypass modifier checks entirely.
     std::atomic<uint32_t> g_rightModifier = kModifierNone;
     uint32_t g_pendingRightModifier = kModifierNone;
     bool g_hasUnsavedRightMod = false;
-    std::atomic<uint32_t> g_leftModifier = kModifierNone;
-    uint32_t g_pendingLeftModifier = kModifierNone;
-    bool g_hasUnsavedLeftMod = false;
-    std::atomic<uint32_t> g_dualModifier = kModifierNone;
-    uint32_t g_pendingDualModifier = kModifierNone;
-    bool g_hasUnsavedDualMod = false;
     std::atomic<bool> g_mcoMode = false;
     bool g_pendingMcoMode = false;
     bool g_hasUnsavedMcoChange = false;
@@ -151,6 +128,17 @@ namespace {
     // Suppress the power-attack key's held input until its release is observed.
     // This matters when the configured power key also maps to Skyrim's block key.
     std::atomic<std::uint32_t> g_suppressedPowerKey{kKeyDisabled};
+    // Block + Right Attack maps the actual Block button to vanilla Left Attack.
+    // Start only during a short window after Block was pressed, so holding guard
+    // and attacking later still uses the existing parry/attack-from-block path.
+    constexpr ULONGLONG kBlockLightChordWindowMs = 120;
+    std::atomic<std::uint32_t> g_bothHandsChordBlockKey{kKeyDisabled};
+    std::atomic<std::uint32_t> g_recentBlockKey{kKeyDisabled};
+    std::atomic<ULONGLONG> g_recentBlockDownAt{0};
+    // Keep the bypass valid until the following input batch so the native attack
+    // handler also receives the final (up) event with the same routing.
+    std::atomic_bool g_bothHandsChordReleased{false};
+    std::atomic_bool g_bothHandsChordNeedsFreshDown{false};
 
     // Origin of the next attack. Keep this separate from g_blockAttackPhase:
     // that phase is only for SPA's deferred block exit and can reach zero
@@ -209,8 +197,6 @@ namespace {
 
     void LoadConfig();
     void TriggerPowerAttack(PlayerCharacter* player);
-    void TriggerLeftPowerAttack(PlayerCharacter* player);
-    void TriggerDualPowerAttack(PlayerCharacter* player);
     std::filesystem::path GetPrimaryConfigPath() {
         wchar_t exePath[MAX_PATH]{};
         const auto written = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
@@ -315,26 +301,7 @@ namespace {
         const auto actorState = player->AsActorState();
         return actorState && actorState->actorState1.sprinting;
     }
-    bool IsDualWielding(PlayerCharacter* player) {
-        auto* rightForm = player->GetEquippedObject(false);
-        auto* leftForm = player->GetEquippedObject(true);
-        if (!rightForm || !leftForm) return false;
-        auto* rightWeap = skyrim_cast<TESObjectWEAP*>(rightForm);
-        auto* leftWeap = skyrim_cast<TESObjectWEAP*>(leftForm);
-        if (!rightWeap || !leftWeap) return false;
-        auto isOneHandedMelee = [](TESObjectWEAP* w) {
-            return w->IsOneHandedSword() || w->IsOneHandedDagger() || w->IsOneHandedAxe() || w->IsOneHandedMace();
-        };
-        return isOneHandedMelee(rightWeap) && isOneHandedMelee(leftWeap);
-    }
-    bool IsLeftHandValidForPowerAttack(PlayerCharacter* player) {
-        TESForm* leftObj = player->GetEquippedObject(true);
-        if (!leftObj) return false;
-        auto* weap = skyrim_cast<TESObjectWEAP*>(leftObj);
-        if (!weap) return false;
-        if (weap->IsBow() || weap->IsStaff() || weap->IsCrossbow()) return false;
-        return true;
-    }
+
     bool IsGameplayInputAllowed() {
         auto* ui = UI::GetSingleton();
         auto* controlMap = ControlMap::GetSingleton();
@@ -354,8 +321,6 @@ namespace {
     enum class PowerAttackKind : uint32_t {
         kNone = 0,
         kRight,
-        kLeft,
-        kDual,
     };
     // The existing modifier applies to keyboard/mouse bindings only.
     // Controller bindings fire on a single press with no modifier required.
@@ -364,6 +329,19 @@ namespace {
         return (controllerKey != kKeyDisabled && keyCode == controllerKey) ||
                (keyboardMouseKey != kKeyDisabled && keyCode == keyboardMouseKey && IsModifierHeld(keyboardModifier));
     }
+    bool IsRightPowerAttackBinding(std::uint32_t keyCode) {
+        return MatchesAttackBinding(keyCode, g_altPowerAttackKey.load(std::memory_order_relaxed),
+                                    g_rightGamepadPowerAttackKey.load(std::memory_order_relaxed),
+                                    g_rightModifier.load(std::memory_order_relaxed));
+    }
+
+    // The native Block + Light Attack zone chord has a fixed, independent
+    // one-point stamina requirement; the power-attack setting does not apply.
+    bool HasStaminaForZoneAttack(PlayerCharacter* player) {
+        const auto* owner = player ? player->AsActorValueOwner() : nullptr;
+        return owner && owner->GetActorValue(ActorValue::kStamina) >= 1.0f;
+    }
+
     bool HasStaminaForPowerAttack(PlayerCharacter* player) {
         if (!player) return false;
         const auto* owner = player->AsActorValueOwner();
@@ -377,60 +355,28 @@ namespace {
     }
 
     PowerAttackKind ClassifyPowerAttack(uint32_t keyCode) {
-        if (!g_pluginEnabled.load()) return PowerAttackKind::kNone;
-        const bool isRightKey = MatchesAttackBinding(keyCode, g_altPowerAttackKey.load(),
-                                                     g_rightGamepadPowerAttackKey.load(), g_rightModifier.load());
-        const bool isLeftKey = MatchesAttackBinding(keyCode, g_altLeftPowerAttackKey.load(),
-                                                    g_leftGamepadPowerAttackKey.load(), g_leftModifier.load());
-        const bool isDualKey = MatchesAttackBinding(keyCode, g_altDualPowerAttackKey.load(),
-                                                    g_dualGamepadPowerAttackKey.load(), g_dualModifier.load());
-        if (!isRightKey && !isLeftKey && !isDualKey) return PowerAttackKind::kNone;
+        if (!g_pluginEnabled.load() || !IsRightPowerAttackBinding(keyCode)) return PowerAttackKind::kNone;
         auto* player = PlayerCharacter::GetSingleton();
         if (!player || !IsGameplayInputAllowed() || !IsPlayerInValidCombatState(player)) return PowerAttackKind::kNone;
-        if (!HasStaminaForPowerAttack(player)) return PowerAttackKind::kNone;
-        if (isDualKey && g_dualPowerAttackAction && IsDualWielding(player)) {
-            return PowerAttackKind::kDual;
-        }
-        if (isRightKey && g_rightPowerAttackAction) {
-            return PowerAttackKind::kRight;
-        }
-        if (isLeftKey && g_leftPowerAttackAction && IsLeftHandValidForPowerAttack(player)) {
-            return PowerAttackKind::kLeft;
-        }
-        return PowerAttackKind::kNone;
+        if (!HasStaminaForPowerAttack(player) || !g_rightPowerAttackAction) return PowerAttackKind::kNone;
+        return PowerAttackKind::kRight;
     }
     bool TryPowerAttack(uint32_t keyCode) {
+        if (ClassifyPowerAttack(keyCode) != PowerAttackKind::kRight) return false;
         auto* player = PlayerCharacter::GetSingleton();
         if (!player) return false;
-        switch (ClassifyPowerAttack(keyCode)) {
-            case PowerAttackKind::kDual:
-                TriggerDualPowerAttack(player);
-                return true;
-            case PowerAttackKind::kRight:
-                TriggerPowerAttack(player);
-                return true;
-            case PowerAttackKind::kLeft:
-                TriggerLeftPowerAttack(player);
-                return true;
-            default:
-                return false;
-        }
+        TriggerPowerAttack(player);
+        return true;
     }
     bool IsCaptureInputForTarget(CaptureTarget target, uint32_t macroKey) {
         if (macroKey == kKeyDisabled || macroKey >= kMaxMacros || macroKey == kMouseLeftMacro) return false;
         switch (target) {
             case CaptureTarget::kRightKey:
-            case CaptureTarget::kLeftKey:
-            case CaptureTarget::kDualKey:
                 return macroKey < kMacroGamepadOffset;
             case CaptureTarget::kRightGamepadKey:
-            case CaptureTarget::kLeftGamepadKey:
-            case CaptureTarget::kDualGamepadKey:
                 return macroKey >= kMacroGamepadOffset;
             case CaptureTarget::kRightMod:
-            case CaptureTarget::kLeftMod:
-            case CaptureTarget::kDualMod:
-                return macroKey < kMacroGamepadOffset;  // controller bindings never need a modifier
+                return macroKey < kMacroGamepadOffset;
             default:
                 return false;
         }
@@ -449,37 +395,89 @@ namespace {
         }
         const uint32_t keyCode = ToMacroKeyCode(button);
         const bool isDown = button->Value() != 0.0f && button->HeldDuration() == 0.0f;
-        // One log per fresh controller press while blocking, even before a bind is set.
-        // This distinguishes a missing binding from an unrecognized button event.
-        if (isDown && button->device.get() == INPUT_DEVICE::kGamepad &&
-            IsActuallyBlocking(PlayerCharacter::GetSingleton())) {
-            SKSE::log::info("[FHB SPA V2 GAMEPAD] rawMask={} macro={} binds(right,left,dual)=({},{},{})",
-                            button->GetIDCode(), keyCode, g_rightGamepadPowerAttackKey.load(),
-                            g_leftGamepadPowerAttackKey.load(), g_dualGamepadPowerAttackKey.load());
-        }
-        if (isDown && button->device.get() == INPUT_DEVICE::kGamepad &&
-            (keyCode == g_rightGamepadPowerAttackKey.load() || keyCode == g_leftGamepadPowerAttackKey.load() ||
-             (g_dualGamepadPowerAttackKey.load() != kKeyDisabled && keyCode == g_dualGamepadPowerAttackKey.load()))) {
-            SKSE::log::info("[SPA GAMEPAD] power press key={} blocking={} eligible={} inputAllowed={}", keyCode,
-                            IsActuallyBlocking(PlayerCharacter::GetSingleton()),
-                            IsPlayerInValidCombatState(PlayerCharacter::GetSingleton()), IsGameplayInputAllowed());
-        }
         return isDown && TryPowerAttack(keyCode);
     }
+    void ClearBlockingState(PlayerCharacter* player);
+
+    // These are the *live* BlockKey bindings, including changes made in the menu.
+    // Only the keyboard binding requires a modifier; controller bindings do not.
+    bool MatchesBlockBinding(const ButtonEvent* button, std::uint32_t macroKey) {
+        if (!button || macroKey == kKeyDisabled || macroKey >= kMaxMacros) return false;
+        const bool controller = button->device.get() == INPUT_DEVICE::kGamepad;
+        if (macroKey != SimpleBlock_GetBlockBinding(controller)) return false;
+        return controller || IsModifierHeld(SimpleBlock_GetBlockModifier());
+    }
+
     void ProcessInputChain(RE::InputEvent* events) {
+        // A completed chord is cleared at the start of the *next* batch, after
+        // the vanilla input handler has seen the remapped Left Attack release.
+        if (g_bothHandsChordReleased.exchange(false, std::memory_order_acq_rel)) {
+            g_bothHandsChordBlockKey.store(kKeyDisabled, std::memory_order_release);
+            g_bothHandsChordNeedsFreshDown.store(false, std::memory_order_release);
+        }
+
+        auto* userEvents = UserEvents::GetSingleton();
+        ButtonEvent* lightPress = nullptr;
+        ButtonEvent* blockEvent = nullptr;
+        std::uint32_t blockMacro = kKeyDisabled;
+        const ULONGLONG now = GetTickCount64();
+
+        // Inspect the whole batch first. Block and Right Attack can arrive in
+        // either order; the Block key may already have been held for up to 120ms.
         for (auto* event = events; event; event = event->next) {
-            if (event->eventType.get() != INPUT_EVENT_TYPE::kButton) {
-                continue;
-            }
+            if (event->eventType.get() != INPUT_EVENT_TYPE::kButton) continue;
             auto* button = event->AsButtonEvent();
             if (!button) continue;
-            const uint32_t macroKey = ToMacroKeyCode(button);
+            const auto macroKey = ToMacroKeyCode(button);
             if (macroKey < kMaxMacros) {
                 g_keyStates[macroKey].store(button->Value() != 0.0f, std::memory_order_relaxed);
             }
-            // The first press was already consumed by SPA. Do not let subsequent
-            // held events from the same key restart blocking before it is released.
-            // Let the release event reach the game normally.
+            if (button->IsDown() && MatchesBlockBinding(button, macroKey)) {
+                g_recentBlockKey.store(macroKey, std::memory_order_relaxed);
+                g_recentBlockDownAt.store(now, std::memory_order_relaxed);
+            }
+            if (macroKey != kKeyDisabled && macroKey == g_recentBlockKey.load(std::memory_order_relaxed) &&
+                button->Value() == 0.0f) {
+                g_recentBlockKey.store(kKeyDisabled, std::memory_order_relaxed);
+                g_recentBlockDownAt.store(0, std::memory_order_relaxed);
+            }
+            if (button->Value() != 0.0f && MatchesBlockBinding(button, macroKey)) {
+                blockEvent = button;
+                blockMacro = macroKey;
+            }
+            if (userEvents && button->IsDown() && button->GetUserEvent() == userEvents->rightAttack) {
+                lightPress = button;
+            }
+        }
+
+        const auto lastDown = g_recentBlockDownAt.load(std::memory_order_relaxed);
+        const bool chordPressed = lightPress && blockEvent && lightPress != blockEvent &&
+                                  blockMacro != ToMacroKeyCode(lightPress) &&
+                                  blockMacro == g_recentBlockKey.load(std::memory_order_relaxed) &&
+                                  lastDown != 0 && now - lastDown <= kBlockLightChordWindowMs &&
+                                  g_pluginEnabled.load(std::memory_order_relaxed) &&
+                                  g_captureTarget.load(std::memory_order_acquire) == CaptureTarget::kNone &&
+                                  g_suppressedPowerKey.load(std::memory_order_relaxed) == kKeyDisabled &&
+                                  g_bothHandsChordBlockKey.load(std::memory_order_relaxed) == kKeyDisabled &&
+                                  g_blockAttackPhase.load(std::memory_order_relaxed) == 0 &&
+                                  g_lightBlockAttackPhase.load(std::memory_order_relaxed) == 0 &&
+                                  IsGameplayInputAllowed() &&
+                                  IsPlayerInValidCombatState(PlayerCharacter::GetSingleton()) &&
+                                  HasStaminaForZoneAttack(PlayerCharacter::GetSingleton());
+        if (chordPressed) {
+            g_bothHandsChordBlockKey.store(blockMacro, std::memory_order_release);
+            g_bothHandsChordNeedsFreshDown.store(!blockEvent->IsDown(), std::memory_order_release);
+            // If Block arrived in an earlier batch, exit guard before sending
+            // the vanilla left+right inputs; do not route this as a parry.
+            ClearBlockingState(PlayerCharacter::GetSingleton());
+        }
+
+        for (auto* event = events; event; event = event->next) {
+            if (event->eventType.get() != INPUT_EVENT_TYPE::kButton) continue;
+            auto* button = event->AsButtonEvent();
+            if (!button) continue;
+            const auto macroKey = ToMacroKeyCode(button);
+
             if (macroKey == g_suppressedPowerKey.load(std::memory_order_relaxed) && macroKey != kKeyDisabled) {
                 if (button->Value() != 0.0f) {
                     button->GetRuntimeData().value = 0.0f;
@@ -487,17 +485,37 @@ namespace {
                 }
                 g_suppressedPowerKey.store(kKeyDisabled, std::memory_order_relaxed);
             }
-            // Press-to-bind: while listening, the next fresh button-down becomes the new binding.
-            // Mouse Left is skipped so the user can still click menu buttons to cancel/switch.
+
             const CaptureTarget captureTarget = g_captureTarget.load(std::memory_order_acquire);
             if (captureTarget != CaptureTarget::kNone) {
-                const bool isDown = button->Value() != 0.0f && button->HeldDuration() == 0.0f;
-                if (isDown && (macroKey == kEscapeScancode || IsCaptureInputForTarget(captureTarget, macroKey))) {
+                if (button->IsDown() &&
+                    (macroKey == kEscapeScancode || IsCaptureInputForTarget(captureTarget, macroKey))) {
                     HandleCaptureInput(macroKey);
-                    button->GetRuntimeData().value = 0.0f;  // consume the captured press
+                    button->GetRuntimeData().value = 0.0f;
                 }
-                continue;  // no gameplay inputs while capturing
+                continue;
             }
+
+            if (userEvents && macroKey != kKeyDisabled &&
+                macroKey == g_bothHandsChordBlockKey.load(std::memory_order_acquire)) {
+                // Reuse the REAL Block button as the vanilla Left Attack input.
+                // It retains its down/held/up lifecycle and the real Right Attack
+                // event is left untouched. No synthetic attacks or BGSAction calls.
+                if (auto* idEvent = button->AsIDEvent()) {
+                    idEvent->userEvent = userEvents->leftAttack;
+                    if (button->Value() != 0.0f &&
+                        g_bothHandsChordNeedsFreshDown.exchange(false, std::memory_order_acq_rel)) {
+                        // Block was already held in a previous input batch.
+                        // Make this first remapped event a fresh Left Attack down.
+                        button->GetRuntimeData().heldDownSecs = 0.0f;
+                    }
+                    if (button->Value() == 0.0f) {
+                        g_bothHandsChordReleased.store(true, std::memory_order_release);
+                    }
+                    continue;
+                }
+            }
+
             const bool consumed = HandleButtonEvent(button);
             if (consumed) {
                 if (g_blockAttackPhase.load(std::memory_order_relaxed) != 0) {
@@ -870,12 +888,7 @@ namespace {
     void TriggerPowerAttack(PlayerCharacter* player) {
         PerformAction(player, g_rightPowerAttackAction, g_rightAttackAction);
     }
-    void TriggerLeftPowerAttack(PlayerCharacter* player) {
-        PerformAction(player, g_leftPowerAttackAction, g_leftAttackAction);
-    }
-    void TriggerDualPowerAttack(PlayerCharacter* player) {
-        PerformAction(player, g_dualPowerAttackAction, g_rightAttackAction);
-    }
+
     uint32_t SanitizeKeyCode(uint32_t keyCode) {
         if (keyCode >= kMaxMacros) {
             return kKeyDisabled;
@@ -922,6 +935,14 @@ namespace {
             auto* userEvents = UserEvents::GetSingleton();
             const bool isLeftAttack = a_event && userEvents && a_event->GetUserEvent() == userEvents->leftAttack;
             const bool isRightAttack = a_event && userEvents && a_event->GetUserEvent() == userEvents->rightAttack;
+
+            // The pair belongs to Skyrim/MCO's native attack-input handling.
+            // Do not consume its Light event as an attack-from-block/parry.
+            if (g_bothHandsChordBlockKey.load(std::memory_order_acquire) != kKeyDisabled &&
+                (isLeftAttack || isRightAttack)) {
+                _ProcessButton(a_this, a_event, a_data);
+                return;
+            }
 
             bool filteredHeldAttack = false;
             if (a_event && g_pluginEnabled.load() && (isLeftAttack || isRightAttack)) {
@@ -975,31 +996,17 @@ namespace {
         }
         static inline ProcessButton_t _ProcessButton = nullptr;
     };
-    bool SaveConfig(uint32_t keyCode, uint32_t leftKeyCode, uint32_t dualKeyCode, uint32_t rightGamepadKey,
-                    uint32_t leftGamepadKey, uint32_t dualGamepadKey, uint32_t rightMod, uint32_t leftMod,
-                    uint32_t dualMod, bool mcoMode, bool noStaminaPA, float minimumPowerAttackStamina,
-                    bool pluginEnabled) {
+    bool SaveConfig(uint32_t keyCode, uint32_t gamepadKey, uint32_t modifier,
+                    bool mcoMode, bool noStaminaPA, float minimumPowerAttackStamina, bool pluginEnabled) {
         keyCode = SanitizeKeyboardMouseKey(keyCode);
-        leftKeyCode = SanitizeKeyboardMouseKey(leftKeyCode);
-        dualKeyCode = SanitizeKeyboardMouseKey(dualKeyCode);
-        rightGamepadKey = SanitizeGamepadKey(rightGamepadKey);
-        leftGamepadKey = SanitizeGamepadKey(leftGamepadKey);
-        dualGamepadKey = SanitizeGamepadKey(dualGamepadKey);
-        rightMod = SanitizeUnifiedModifier(rightMod);
-        leftMod = SanitizeUnifiedModifier(leftMod);
-        dualMod = SanitizeUnifiedModifier(dualMod);
+        gamepadKey = SanitizeGamepadKey(gamepadKey);
+        modifier = SanitizeUnifiedModifier(modifier);
         const std::filesystem::path savePath = GetPrimaryConfigPath();
         g_ini.Reset();
         g_ini.SetBoolValue("General", "bEnabled", pluginEnabled);
         g_ini.SetLongValue("General", "iKeycode", static_cast<long>(keyCode));
-        g_ini.SetLongValue("General", "iLeftKeycode", static_cast<long>(leftKeyCode));
-        g_ini.SetLongValue("General", "iDualKeycode", static_cast<long>(dualKeyCode));
-        g_ini.SetLongValue("General", "iRightGamepadKeycode", static_cast<long>(rightGamepadKey));
-        g_ini.SetLongValue("General", "iLeftGamepadKeycode", static_cast<long>(leftGamepadKey));
-        g_ini.SetLongValue("General", "iDualGamepadKeycode", static_cast<long>(dualGamepadKey));
-        g_ini.SetLongValue("General", "iRightMod", static_cast<long>(rightMod));
-        g_ini.SetLongValue("General", "iLeftMod", static_cast<long>(leftMod));
-        g_ini.SetLongValue("General", "iDualMod", static_cast<long>(dualMod));
+        g_ini.SetLongValue("General", "iRightGamepadKeycode", static_cast<long>(gamepadKey));
+        g_ini.SetLongValue("General", "iRightMod", static_cast<long>(modifier));
         g_ini.SetBoolValue("MCO", "bMCOMode", mcoMode);
         g_ini.SetBoolValue("General", "bPowerAttackNoStamina", noStaminaPA);
         g_ini.SetDoubleValue("General", "fMinimumPowerAttackStamina",
@@ -1019,10 +1026,10 @@ namespace {
             return false;
         }
         SKSE::log::info(
-            "Saved config enabled={} keyboard=[{},{},{}] gamepad=[{},{},{}] mods=[{},{},{}] mco={} "
+            "Saved config enabled={} powerKeyboard={} powerGamepad={} powerModifier={} mco={} "
             "noStaminaPA={} minStamina={} to '{}'",
-            pluginEnabled, keyCode, leftKeyCode, dualKeyCode, rightGamepadKey, leftGamepadKey, dualGamepadKey, rightMod,
-            leftMod, dualMod, mcoMode, noStaminaPA, minimumPowerAttackStamina, savePath.string());
+            pluginEnabled, keyCode, gamepadKey, modifier, mcoMode, noStaminaPA,
+            minimumPowerAttackStamina, savePath.string());
         return true;
     }
     const char* GetMacroKeyName(uint32_t code, bool isModifier) {
@@ -1125,27 +1132,11 @@ namespace {
             case CaptureTarget::kRightKey:
                 return {&g_pendingAltPowerAttackKey, &g_altPowerAttackKey, &g_hasUnsavedKeyChange,
                         BindingType::kKeyboardMouse};
-            case CaptureTarget::kLeftKey:
-                return {&g_pendingAltLeftPowerAttackKey, &g_altLeftPowerAttackKey, &g_hasUnsavedLeftKeyChange,
-                        BindingType::kKeyboardMouse};
-            case CaptureTarget::kDualKey:
-                return {&g_pendingAltDualPowerAttackKey, &g_altDualPowerAttackKey, &g_hasUnsavedDualKeyChange,
-                        BindingType::kKeyboardMouse};
             case CaptureTarget::kRightGamepadKey:
                 return {&g_pendingRightGamepadPowerAttackKey, &g_rightGamepadPowerAttackKey,
                         &g_hasUnsavedRightGamepadKeyChange, BindingType::kGamepad};
-            case CaptureTarget::kLeftGamepadKey:
-                return {&g_pendingLeftGamepadPowerAttackKey, &g_leftGamepadPowerAttackKey,
-                        &g_hasUnsavedLeftGamepadKeyChange, BindingType::kGamepad};
-            case CaptureTarget::kDualGamepadKey:
-                return {&g_pendingDualGamepadPowerAttackKey, &g_dualGamepadPowerAttackKey,
-                        &g_hasUnsavedDualGamepadKeyChange, BindingType::kGamepad};
             case CaptureTarget::kRightMod:
                 return {&g_pendingRightModifier, &g_rightModifier, &g_hasUnsavedRightMod, BindingType::kModifier};
-            case CaptureTarget::kLeftMod:
-                return {&g_pendingLeftModifier, &g_leftModifier, &g_hasUnsavedLeftMod, BindingType::kModifier};
-            case CaptureTarget::kDualMod:
-                return {&g_pendingDualModifier, &g_dualModifier, &g_hasUnsavedDualMod, BindingType::kModifier};
             default:
                 return {nullptr, nullptr, nullptr, BindingType::kKeyboardMouse};
         }
@@ -1210,20 +1201,10 @@ namespace {
     // Rendered under Input Bindings by Menu.cpp; no module-local Save controls.
     void __stdcall RenderMenuFrameworkSection() {
         PollCaptureResult();
-        ImGuiMCP::Text("Right Hand");
+        ImGuiMCP::Text("Power Attack");
         DrawBindRow("Keyboard / Mouse", "right_key", CaptureTarget::kRightKey);
         DrawBindRow("Controller", "right_gamepad_key", CaptureTarget::kRightGamepadKey);
         DrawBindRow("KB Modifier", "right_mod", CaptureTarget::kRightMod);
-        ImGuiMCP::Separator();
-        ImGuiMCP::Text("Left Hand");
-        DrawBindRow("Keyboard / Mouse", "left_key", CaptureTarget::kLeftKey);
-        DrawBindRow("Controller", "left_gamepad_key", CaptureTarget::kLeftGamepadKey);
-        DrawBindRow("KB Modifier", "left_mod", CaptureTarget::kLeftMod);
-        ImGuiMCP::Separator();
-        ImGuiMCP::Text("Dual Wield");
-        DrawBindRow("Keyboard / Mouse", "dual_key", CaptureTarget::kDualKey);
-        DrawBindRow("Controller", "dual_gamepad_key", CaptureTarget::kDualGamepadKey);
-        DrawBindRow("KB Modifier", "dual_mod", CaptureTarget::kDualMod);
         ImGuiMCP::Separator();
 
         bool mco = g_pendingMcoMode;
@@ -1253,60 +1234,31 @@ namespace {
     }
 
     bool HasPendingInputChanges() {
-        return g_hasUnsavedKeyChange || g_hasUnsavedLeftKeyChange || g_hasUnsavedDualKeyChange ||
-               g_hasUnsavedRightGamepadKeyChange || g_hasUnsavedLeftGamepadKeyChange ||
-               g_hasUnsavedDualGamepadKeyChange || g_hasUnsavedRightMod || g_hasUnsavedLeftMod ||
-               g_hasUnsavedDualMod || g_hasUnsavedMcoChange || g_hasUnsavedNoStaminaChange ||
+        return g_hasUnsavedKeyChange || g_hasUnsavedRightGamepadKeyChange || g_hasUnsavedRightMod ||
+               g_hasUnsavedMcoChange || g_hasUnsavedNoStaminaChange ||
                g_hasUnsavedMinimumPowerAttackStaminaChange || g_hasUnsavedEnabledChange;
     }
 
     bool CommitPendingInputChanges() {
         if (!HasPendingInputChanges()) return true;
-        const uint32_t rightKey = SanitizeKeyboardMouseKey(g_pendingAltPowerAttackKey);
-        const uint32_t leftKey = SanitizeKeyboardMouseKey(g_pendingAltLeftPowerAttackKey);
-        const uint32_t dualKey = SanitizeKeyboardMouseKey(g_pendingAltDualPowerAttackKey);
-        const uint32_t rightPad = SanitizeGamepadKey(g_pendingRightGamepadPowerAttackKey);
-        const uint32_t leftPad = SanitizeGamepadKey(g_pendingLeftGamepadPowerAttackKey);
-        const uint32_t dualPad = SanitizeGamepadKey(g_pendingDualGamepadPowerAttackKey);
-        const uint32_t rightMod = SanitizeUnifiedModifier(g_pendingRightModifier);
-        const uint32_t leftMod = SanitizeUnifiedModifier(g_pendingLeftModifier);
-        const uint32_t dualMod = SanitizeUnifiedModifier(g_pendingDualModifier);
+        const uint32_t key = SanitizeKeyboardMouseKey(g_pendingAltPowerAttackKey);
+        const uint32_t pad = SanitizeGamepadKey(g_pendingRightGamepadPowerAttackKey);
+        const uint32_t mod = SanitizeUnifiedModifier(g_pendingRightModifier);
         const bool mco = g_pendingMcoMode;
         const bool noStamina = g_pendingNoStaminaPowerAttack;
         const bool enabled = g_pendingPluginEnabled;
         const float minStamina =
             std::clamp(g_pendingMinimumPowerAttackStamina, 0.0f, kMaxMinimumPowerAttackStamina);
-        if (!SaveConfig(rightKey, leftKey, dualKey, rightPad, leftPad, dualPad,
-                        rightMod, leftMod, dualMod, mco, noStamina, minStamina, enabled)) {
-            return false;
-        }
-        g_altPowerAttackKey = rightKey;
-        g_pendingAltPowerAttackKey = rightKey;
+        if (!SaveConfig(key, pad, mod, mco, noStamina, minStamina, enabled)) return false;
+        g_altPowerAttackKey = key;
+        g_pendingAltPowerAttackKey = key;
         g_hasUnsavedKeyChange = false;
-        g_altLeftPowerAttackKey = leftKey;
-        g_pendingAltLeftPowerAttackKey = leftKey;
-        g_hasUnsavedLeftKeyChange = false;
-        g_altDualPowerAttackKey = dualKey;
-        g_pendingAltDualPowerAttackKey = dualKey;
-        g_hasUnsavedDualKeyChange = false;
-        g_rightGamepadPowerAttackKey = rightPad;
-        g_pendingRightGamepadPowerAttackKey = rightPad;
+        g_rightGamepadPowerAttackKey = pad;
+        g_pendingRightGamepadPowerAttackKey = pad;
         g_hasUnsavedRightGamepadKeyChange = false;
-        g_leftGamepadPowerAttackKey = leftPad;
-        g_pendingLeftGamepadPowerAttackKey = leftPad;
-        g_hasUnsavedLeftGamepadKeyChange = false;
-        g_dualGamepadPowerAttackKey = dualPad;
-        g_pendingDualGamepadPowerAttackKey = dualPad;
-        g_hasUnsavedDualGamepadKeyChange = false;
-        g_rightModifier = rightMod;
-        g_pendingRightModifier = rightMod;
+        g_rightModifier = mod;
+        g_pendingRightModifier = mod;
         g_hasUnsavedRightMod = false;
-        g_leftModifier = leftMod;
-        g_pendingLeftModifier = leftMod;
-        g_hasUnsavedLeftMod = false;
-        g_dualModifier = dualMod;
-        g_pendingDualModifier = dualMod;
-        g_hasUnsavedDualMod = false;
         g_mcoMode = mco;
         g_pendingMcoMode = mco;
         g_hasUnsavedMcoChange = false;
@@ -1325,27 +1277,15 @@ namespace {
     void DiscardPendingInputChanges() {
         CancelCapture();
         g_pendingAltPowerAttackKey = g_altPowerAttackKey.load();
-        g_pendingAltLeftPowerAttackKey = g_altLeftPowerAttackKey.load();
-        g_pendingAltDualPowerAttackKey = g_altDualPowerAttackKey.load();
         g_pendingRightGamepadPowerAttackKey = g_rightGamepadPowerAttackKey.load();
-        g_pendingLeftGamepadPowerAttackKey = g_leftGamepadPowerAttackKey.load();
-        g_pendingDualGamepadPowerAttackKey = g_dualGamepadPowerAttackKey.load();
         g_pendingRightModifier = g_rightModifier.load();
-        g_pendingLeftModifier = g_leftModifier.load();
-        g_pendingDualModifier = g_dualModifier.load();
         g_pendingMcoMode = g_mcoMode.load();
         g_pendingNoStaminaPowerAttack = g_noStaminaPowerAttack.load();
         g_pendingMinimumPowerAttackStamina = g_minimumPowerAttackStamina.load();
         g_pendingPluginEnabled = g_pluginEnabled.load();
         g_hasUnsavedKeyChange = false;
-        g_hasUnsavedLeftKeyChange = false;
-        g_hasUnsavedDualKeyChange = false;
         g_hasUnsavedRightGamepadKeyChange = false;
-        g_hasUnsavedLeftGamepadKeyChange = false;
-        g_hasUnsavedDualGamepadKeyChange = false;
         g_hasUnsavedRightMod = false;
-        g_hasUnsavedLeftMod = false;
-        g_hasUnsavedDualMod = false;
         g_hasUnsavedMcoChange = false;
         g_hasUnsavedNoStaminaChange = false;
         g_hasUnsavedMinimumPowerAttackStaminaChange = false;
@@ -1360,30 +1300,12 @@ namespace {
             g_altPowerAttackKey = kDefaultAltPowerAttackKey;
             g_pendingAltPowerAttackKey = kDefaultAltPowerAttackKey;
             g_hasUnsavedKeyChange = false;
-            g_altLeftPowerAttackKey = kDefaultAltLeftPowerAttackKey;
-            g_pendingAltLeftPowerAttackKey = kDefaultAltLeftPowerAttackKey;
-            g_hasUnsavedLeftKeyChange = false;
-            g_altDualPowerAttackKey = kKeyDisabled;
-            g_pendingAltDualPowerAttackKey = kKeyDisabled;
-            g_hasUnsavedDualKeyChange = false;
             g_rightGamepadPowerAttackKey = kKeyDisabled;
             g_pendingRightGamepadPowerAttackKey = kKeyDisabled;
             g_hasUnsavedRightGamepadKeyChange = false;
-            g_leftGamepadPowerAttackKey = kKeyDisabled;
-            g_pendingLeftGamepadPowerAttackKey = kKeyDisabled;
-            g_hasUnsavedLeftGamepadKeyChange = false;
-            g_dualGamepadPowerAttackKey = kKeyDisabled;
-            g_pendingDualGamepadPowerAttackKey = kKeyDisabled;
-            g_hasUnsavedDualGamepadKeyChange = false;
             g_rightModifier = kModifierNone;
             g_pendingRightModifier = kModifierNone;
             g_hasUnsavedRightMod = false;
-            g_leftModifier = kModifierNone;
-            g_pendingLeftModifier = kModifierNone;
-            g_hasUnsavedLeftMod = false;
-            g_dualModifier = kModifierNone;
-            g_pendingDualModifier = kModifierNone;
-            g_hasUnsavedDualMod = false;
             g_mcoMode = false;
             g_pendingMcoMode = false;
             g_hasUnsavedMcoChange = false;
@@ -1399,91 +1321,53 @@ namespace {
             g_ini.Reset();
             return;
         }
-        // Legacy i*Keycode values could contain any device. Migrate an old gamepad
-        // binding to the new controller slot unless a newer explicit value exists.
-        const auto readOldCode = [](long value) -> uint32_t {
-            return value > 0 ? SanitizeKeyCode(static_cast<uint32_t>(value)) : kKeyDisabled;
-        };
-        const uint32_t oldRight = readOldCode(g_ini.GetLongValue("General", "iKeycode", kDefaultAltPowerAttackKey));
-        const uint32_t oldLeft =
-            readOldCode(g_ini.GetLongValue("General", "iLeftKeycode", kDefaultAltLeftPowerAttackKey));
-        const uint32_t oldDual = readOldCode(g_ini.GetLongValue("General", "iDualKeycode", kKeyDisabled));
-        const uint32_t parsedKey = SanitizeKeyboardMouseKey(oldRight);
-        const uint32_t parsedLeftKey = SanitizeKeyboardMouseKey(oldLeft);
-        const uint32_t parsedDualKey = SanitizeKeyboardMouseKey(oldDual);
-        const auto loadGamepadKey = [&](const char* iniKey, uint32_t legacyKey) -> uint32_t {
-            const long raw = g_ini.GetLongValue("General", iniKey, -1);
-            // -1 means this is an older config. An explicit 0 keeps the slot cleared.
-            if (raw == -1) return SanitizeGamepadKey(legacyKey);
-            return raw > 0 ? SanitizeGamepadKey(static_cast<uint32_t>(raw)) : kKeyDisabled;
-        };
-        const uint32_t parsedRightGamepad = loadGamepadKey("iRightGamepadKeycode", oldRight);
-        const uint32_t parsedLeftGamepad = loadGamepadKey("iLeftGamepadKeycode", oldLeft);
-        const uint32_t parsedDualGamepad = loadGamepadKey("iDualGamepadKeycode", oldDual);
-        g_altPowerAttackKey = parsedKey;
-        g_pendingAltPowerAttackKey = parsedKey;
+        // Preserve migration of the original power key from legacy controller mappings.
+        // Obsolete left-hand and dual-wield entries are deliberately ignored.
+        const long legacyKey = g_ini.GetLongValue("General", "iKeycode", kDefaultAltPowerAttackKey);
+        const uint32_t oldKey = legacyKey > 0 ? SanitizeKeyCode(static_cast<uint32_t>(legacyKey)) : kKeyDisabled;
+        const uint32_t key = SanitizeKeyboardMouseKey(oldKey);
+        const long rawPad = g_ini.GetLongValue("General", "iRightGamepadKeycode", -1);
+        const uint32_t pad = rawPad == -1 ? SanitizeGamepadKey(oldKey)
+                             : rawPad > 0 ? SanitizeGamepadKey(static_cast<uint32_t>(rawPad))
+                                          : kKeyDisabled;
+        long rawModifier = g_ini.GetLongValue("General", "iRightMod", -1);
+        if (rawModifier < 0) {
+            const long oldPadModifier = g_ini.GetLongValue("General", "iRightGamepadModifier", 0);
+            rawModifier = oldPadModifier ? oldPadModifier : g_ini.GetLongValue("General", "iRightModifier", 0);
+        }
+        const uint32_t modifier = SanitizeUnifiedModifier(rawModifier > 0 ? static_cast<uint32_t>(rawModifier) : 0);
+        g_altPowerAttackKey = key;
+        g_pendingAltPowerAttackKey = key;
         g_hasUnsavedKeyChange = false;
-        g_altLeftPowerAttackKey = parsedLeftKey;
-        g_pendingAltLeftPowerAttackKey = parsedLeftKey;
-        g_hasUnsavedLeftKeyChange = false;
-        g_altDualPowerAttackKey = parsedDualKey;
-        g_pendingAltDualPowerAttackKey = parsedDualKey;
-        g_hasUnsavedDualKeyChange = false;
-        g_rightGamepadPowerAttackKey = parsedRightGamepad;
-        g_pendingRightGamepadPowerAttackKey = parsedRightGamepad;
+        g_rightGamepadPowerAttackKey = pad;
+        g_pendingRightGamepadPowerAttackKey = pad;
         g_hasUnsavedRightGamepadKeyChange = false;
-        g_leftGamepadPowerAttackKey = parsedLeftGamepad;
-        g_pendingLeftGamepadPowerAttackKey = parsedLeftGamepad;
-        g_hasUnsavedLeftGamepadKeyChange = false;
-        g_dualGamepadPowerAttackKey = parsedDualGamepad;
-        g_pendingDualGamepadPowerAttackKey = parsedDualGamepad;
-        g_hasUnsavedDualGamepadKeyChange = false;
-        auto loadUnifiedModifier = [&](const char* newKey, const char* oldKbKey, const char* oldGpKey) -> uint32_t {
-            long v = g_ini.GetLongValue("General", newKey, -1);
-            if (v < 0) {
-                const long gp = g_ini.GetLongValue("General", oldGpKey, 0);
-                v = (gp != 0) ? gp : g_ini.GetLongValue("General", oldKbKey, 0);
-            }
-            if (v < 0) v = 0;
-            return SanitizeUnifiedModifier(static_cast<uint32_t>(v));
-        };
-        const uint32_t parsedRMod = loadUnifiedModifier("iRightMod", "iRightModifier", "iRightGamepadModifier");
-        const uint32_t parsedLMod = loadUnifiedModifier("iLeftMod", "iLeftModifier", "iLeftGamepadModifier");
-        const uint32_t parsedDMod = loadUnifiedModifier("iDualMod", "iDualModifier", "iDualGamepadModifier");
-        g_rightModifier = parsedRMod;
-        g_pendingRightModifier = parsedRMod;
+        g_rightModifier = modifier;
+        g_pendingRightModifier = modifier;
         g_hasUnsavedRightMod = false;
-        g_leftModifier = parsedLMod;
-        g_pendingLeftModifier = parsedLMod;
-        g_hasUnsavedLeftMod = false;
-        g_dualModifier = parsedDMod;
-        g_pendingDualModifier = parsedDMod;
-        g_hasUnsavedDualMod = false;
-        const bool parsedMco = g_ini.GetBoolValue("MCO", "bMCOMode", false);
-        g_mcoMode = parsedMco;
-        g_pendingMcoMode = parsedMco;
+        const bool mco = g_ini.GetBoolValue("MCO", "bMCOMode", false);
+        g_mcoMode = mco;
+        g_pendingMcoMode = mco;
         g_hasUnsavedMcoChange = false;
-        const bool parsedNoStamina = g_ini.GetBoolValue("General", "bPowerAttackNoStamina", false);
-        g_noStaminaPowerAttack = parsedNoStamina;
-        g_pendingNoStaminaPowerAttack = parsedNoStamina;
+        const bool noStamina = g_ini.GetBoolValue("General", "bPowerAttackNoStamina", false);
+        g_noStaminaPowerAttack = noStamina;
+        g_pendingNoStaminaPowerAttack = noStamina;
         g_hasUnsavedNoStaminaChange = false;
         const double rawMinimum = g_ini.GetDoubleValue("General", "fMinimumPowerAttackStamina", 0.0);
-        const float parsedMinimum = std::clamp(std::isfinite(rawMinimum) ? static_cast<float>(rawMinimum) : 0.0f, 0.0f,
-                                               kMaxMinimumPowerAttackStamina);
-        g_minimumPowerAttackStamina.store(parsedMinimum);
-        g_pendingMinimumPowerAttackStamina = parsedMinimum;
+        const float minimum = std::clamp(std::isfinite(rawMinimum) ? static_cast<float>(rawMinimum) : 0.0f,
+                                         0.0f, kMaxMinimumPowerAttackStamina);
+        g_minimumPowerAttackStamina.store(minimum);
+        g_pendingMinimumPowerAttackStamina = minimum;
         g_hasUnsavedMinimumPowerAttackStaminaChange = false;
-        const bool parsedEnabled = g_ini.GetBoolValue("General", "bEnabled", true);
-        g_pluginEnabled = parsedEnabled;
-        g_pendingPluginEnabled = parsedEnabled;
+        const bool enabled = g_ini.GetBoolValue("General", "bEnabled", true);
+        g_pluginEnabled = enabled;
+        g_pendingPluginEnabled = enabled;
         g_hasUnsavedEnabledChange = false;
         g_ini.Reset();
         SKSE::log::info(
-            "Loaded config enabled={} keyboard=[{},{},{}] gamepad=[{},{},{}] mods=[{},{},{}] mco={} "
+            "Loaded config enabled={} powerKeyboard={} powerGamepad={} powerModifier={} mco={} "
             "noStaminaPA={} minStamina={} from '{}'",
-            parsedEnabled, parsedKey, parsedLeftKey, parsedDualKey, parsedRightGamepad, parsedLeftGamepad,
-            parsedDualGamepad, parsedRMod, parsedLMod, parsedDMod, parsedMco, parsedNoStamina, parsedMinimum,
-            path.string());
+            enabled, key, pad, modifier, mco, noStamina, minimum, path.string());
     }
     bool __stdcall OnMenuFrameworkInput(RE::InputEvent* events) {
         if (events) ProcessInputChain(events);
@@ -1491,60 +1375,7 @@ namespace {
     }
     void __stdcall OnMenuFrameworkEvent(SKSEMenuFramework::Model::EventType eventType) {
         if (eventType == SKSEMenuFramework::Model::kCloseMenu) {
-            // Stop listening for a keybind and drop any unsaved edits back to the saved values.
-            CancelCapture();
-            if (g_hasUnsavedKeyChange) {
-                g_pendingAltPowerAttackKey = g_altPowerAttackKey.load();
-                g_hasUnsavedKeyChange = false;
-            }
-            if (g_hasUnsavedLeftKeyChange) {
-                g_pendingAltLeftPowerAttackKey = g_altLeftPowerAttackKey.load();
-                g_hasUnsavedLeftKeyChange = false;
-            }
-            if (g_hasUnsavedDualKeyChange) {
-                g_pendingAltDualPowerAttackKey = g_altDualPowerAttackKey.load();
-                g_hasUnsavedDualKeyChange = false;
-            }
-            if (g_hasUnsavedRightGamepadKeyChange) {
-                g_pendingRightGamepadPowerAttackKey = g_rightGamepadPowerAttackKey.load();
-                g_hasUnsavedRightGamepadKeyChange = false;
-            }
-            if (g_hasUnsavedLeftGamepadKeyChange) {
-                g_pendingLeftGamepadPowerAttackKey = g_leftGamepadPowerAttackKey.load();
-                g_hasUnsavedLeftGamepadKeyChange = false;
-            }
-            if (g_hasUnsavedDualGamepadKeyChange) {
-                g_pendingDualGamepadPowerAttackKey = g_dualGamepadPowerAttackKey.load();
-                g_hasUnsavedDualGamepadKeyChange = false;
-            }
-            if (g_hasUnsavedRightMod) {
-                g_pendingRightModifier = g_rightModifier.load();
-                g_hasUnsavedRightMod = false;
-            }
-            if (g_hasUnsavedLeftMod) {
-                g_pendingLeftModifier = g_leftModifier.load();
-                g_hasUnsavedLeftMod = false;
-            }
-            if (g_hasUnsavedDualMod) {
-                g_pendingDualModifier = g_dualModifier.load();
-                g_hasUnsavedDualMod = false;
-            }
-            if (g_hasUnsavedMcoChange) {
-                g_pendingMcoMode = g_mcoMode.load();
-                g_hasUnsavedMcoChange = false;
-            }
-            if (g_hasUnsavedNoStaminaChange) {
-                g_pendingNoStaminaPowerAttack = g_noStaminaPowerAttack.load();
-                g_hasUnsavedNoStaminaChange = false;
-            }
-            if (g_hasUnsavedMinimumPowerAttackStaminaChange) {
-                g_pendingMinimumPowerAttackStamina = g_minimumPowerAttackStamina.load();
-                g_hasUnsavedMinimumPowerAttackStaminaChange = false;
-            }
-            if (g_hasUnsavedEnabledChange) {
-                g_pendingPluginEnabled = g_pluginEnabled.load();
-                g_hasUnsavedEnabledChange = false;
-            }
+            DiscardPendingInputChanges();
         }
     }
     std::filesystem::path GetLogPath() {
@@ -1582,7 +1413,11 @@ namespace {
     }
 }
 extern "C" __declspec(dllexport) bool SimplePowerAttack_IsChordActive(uint32_t a_macroKey) {
-    return ClassifyPowerAttack(a_macroKey) != PowerAttackKind::kNone;
+    // BlockKey.cpp already consults this on every held Block event. Keep it
+    // from restarting guard during the native left+right attack chord.
+    return (a_macroKey != kKeyDisabled &&
+            a_macroKey == g_bothHandsChordBlockKey.load(std::memory_order_acquire)) ||
+           ClassifyPowerAttack(a_macroKey) != PowerAttackKind::kNone;
 }
 namespace PowerAttackKey {
 
@@ -1624,8 +1459,6 @@ namespace PowerAttackKey {
         }
 
         g_rightPowerAttackAction = TESForm::LookupByID<BGSAction>(0x13383);
-        g_leftPowerAttackAction = TESForm::LookupByID<BGSAction>(0x02E2F6);
-        g_dualPowerAttackAction = TESForm::LookupByID<BGSAction>(0x2E2F7);
         g_rightAttackAction = TESForm::LookupByID<BGSAction>(0x13005);
         g_leftAttackAction = TESForm::LookupByID<BGSAction>(0x13004);
 
@@ -1638,10 +1471,8 @@ namespace PowerAttackKey {
         if (!RegisterPlayerHitSink()) {
             SKSE::log::warn("[SPA] Player hit listener unavailable; animation-event fallback remains active");
         }
-        SKSE::log::info("[FHB SPA V2] Ready | keyboard=[{},{},{}] gamepad=[{},{},{}]", g_altPowerAttackKey.load(),
-                        g_altLeftPowerAttackKey.load(), g_altDualPowerAttackKey.load(),
-                        g_rightGamepadPowerAttackKey.load(), g_leftGamepadPowerAttackKey.load(),
-                        g_dualGamepadPowerAttackKey.load());
+        SKSE::log::info("[FHB SPA V2] Ready | powerKeyboard={} powerGamepad={}",
+                        g_altPowerAttackKey.load(), g_rightGamepadPowerAttackKey.load());
     }
 
     bool IsBlockExitPending() {
@@ -1686,6 +1517,11 @@ namespace PowerAttackKey {
         g_blockAttackTicks.store(0);
         g_blockAttackDeadline.store(0);
         g_suppressedPowerKey.store(kKeyDisabled);
+        g_bothHandsChordBlockKey.store(kKeyDisabled);
+        g_recentBlockKey.store(kKeyDisabled);
+        g_recentBlockDownAt.store(0);
+        g_bothHandsChordReleased.store(false);
+        g_bothHandsChordNeedsFreshDown.store(false);
         g_lightBlockAttackPhase.store(0);
         g_pendingBlockLightAction.store(nullptr);
         g_lightBlockAttackTicks.store(0);

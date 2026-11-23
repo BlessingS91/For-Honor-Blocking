@@ -17,7 +17,7 @@ namespace FormCache {
         blockedNormalAttacker = RE::TESForm::LookupByEditorID<RE::MagicItem>("HBLOCK_BlockedNormalAttacker");
         blockedPowerDefender = RE::TESForm::LookupByEditorID<RE::MagicItem>("HBLOCK_BlockedPowerDefender");
         blockedNormalDefender = RE::TESForm::LookupByEditorID<RE::MagicItem>("HBLOCK_BlockedNormalDefender");
-        blockEffects = RE::TESForm::LookupByEditorID<RE::MagicItem>("HBLOCK_Effects");
+        // HBLOCK_Effects is unused by the combat code and is not a required form.
 
         // Validation logging
         bool allLoaded = true;
@@ -38,8 +38,7 @@ namespace FormCache {
         allLoaded &= checkForm("HBLOCK_BlockedNormalAttacker", blockedNormalAttacker);
         allLoaded &= checkForm("HBLOCK_BlockedPowerDefender", blockedPowerDefender);
         allLoaded &= checkForm("HBLOCK_BlockedNormalDefender", blockedNormalDefender);
-        allLoaded &= checkForm("HBLOCK_Effects", blockEffects);
-
+ 
         if (allLoaded) {
             logger::info("All For Honor Blocking forms loaded successfully!");
         } else {

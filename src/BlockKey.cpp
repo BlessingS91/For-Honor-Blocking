@@ -1335,3 +1335,15 @@ namespace BlockKey {
     }
 
 }
+
+// Read-only access to the live SimpleBlock inputs for the normal attack chord.
+// The settings menu updates these atomics, so no second INI parser or cached
+// binding is necessary in PowerAttackKey.cpp.
+extern "C" std::uint32_t SimpleBlock_GetBlockBinding(bool a_controller) {
+    return a_controller ? g_controllerBlockKey.load(std::memory_order_acquire)
+                        : g_altBlockKey.load(std::memory_order_acquire);
+}
+
+extern "C" std::uint32_t SimpleBlock_GetBlockModifier() {
+    return g_blockModifier.load(std::memory_order_acquire);
+}

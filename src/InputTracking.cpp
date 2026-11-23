@@ -726,7 +726,9 @@ void DirectionTracker::CommitCameraState(int a_cameraState) {
     std::int32_t actual = 0;
 
     if (!player->GetGraphVariableInt(variable, actual)) {
-        logger::warn("[Camera] Could not read back BlockDirectionFHB after write; HUD update skipped.");
+        // Graphs may be unavailable during initial load. Avoid a warning
+        // on every mouse update; the normal runtime guard will retry.
+        logger::debug("[Camera] BlockDirectionFHB unavailable");
 
         return;
     }

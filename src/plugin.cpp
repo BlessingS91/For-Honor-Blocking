@@ -43,10 +43,8 @@ void OnMessage(SKSE::MessagingInterface::Message* message) {
 
             Blocking::Install(pluginHandle, precisionAPI);
             WeaponClash::Install(pluginHandle, precisionAPI);
-            Blocking::Install(pluginHandle, static_cast<PRECISION_API::IVPrecision1*>(precisionAPI));
 
             logger::info("Blocking systems installed");
-            logger::info("Parry system registration attempted");
 
             Menu::Install();
 
@@ -64,6 +62,9 @@ void OnMessage(SKSE::MessagingInterface::Message* message) {
 
             AttackCancel::Install();
 
+            // Initialization may log diagnostics. Everything afterward obeys
+            // the saved Debug Logging setting, including SKSE::log calls.
+            Settings::ApplyRuntimeLogging();
             break;
         }
 

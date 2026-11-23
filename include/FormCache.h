@@ -12,8 +12,7 @@ namespace FormCache {
     inline RE::MagicItem* blockedNormalAttacker = nullptr;
     inline RE::MagicItem* blockedPowerDefender = nullptr;
     inline RE::MagicItem* blockedNormalDefender = nullptr;
-    inline RE::MagicItem* blockEffects = nullptr;
-
+ 
     // Load function to call during plugin initialization
     void LoadForms();
 }

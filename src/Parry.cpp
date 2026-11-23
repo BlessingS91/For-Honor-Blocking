@@ -7,6 +7,7 @@
 #include "Gameplay.h"
 #include "Settings.h"
 #include "Unblockables.h"
+#include "WeaponStaggerStates.h"
 #include "logger.h"
 
 namespace Parry {
@@ -50,19 +51,23 @@ namespace Parry {
         std::int32_t parryWindow = 0;
         if (!defender->GetGraphVariableInt("ParryWindowFHB", parryWindow) || parryWindow != 1) return result;
 
+        // NPC animation controls its parry window; only players require a
+        // matching directional guard. Unblockables were rejected above.
+        bool successful = !defender->IsPlayerRef();
         std::int32_t attackDirection = 0;
         std::int32_t parryDirection = 0;
-        const bool gotAttackDirection = aggressor->GetGraphVariableInt("AttackDirectionFHB", attackDirection);
-        const bool gotParryDirection = defender->GetGraphVariableInt("BlockDirectionFHB", parryDirection);
-        if (!gotAttackDirection || !gotParryDirection) {
-            if (Settings::debugLogging) {
-                logger::info("[PARRY] Direction read failed | AttackRead={} | ParryRead={}", gotAttackDirection,
-                             gotParryDirection);
+        if (defender->IsPlayerRef()) {
+            const bool gotAttackDirection = aggressor->GetGraphVariableInt("AttackDirectionFHB", attackDirection);
+            const bool gotParryDirection = defender->GetGraphVariableInt("BlockDirectionFHB", parryDirection);
+            if (!gotAttackDirection || !gotParryDirection) {
+                if (Settings::debugLogging) {
+                    logger::info("[PARRY] Missing direction: attack={} guard={}", gotAttackDirection,
+                                 gotParryDirection);
+                }
+                return result;
             }
-            return result;
+            successful = DirectionalHandler::IsSuccessfulBlock(attackDirection, parryDirection);
         }
-
-        const bool successful = DirectionalHandler::IsSuccessfulBlock(attackDirection, parryDirection);
         if (Settings::debugLogging) {
             logger::info(
                 "[PARRY] Attacker={} | Defender={} | ParryWindow={} | AttackDirection={} | ParryDirection={} | "
@@ -78,6 +83,11 @@ namespace Parry {
             logger::warn("[PARRY] Failed to set ParrySuccessFHB | Actor={}", defender->GetName());
         }
 
+        // Clear any stale reaction before publishing this parry's new state.
+        // The signal still precedes the large-stagger event, so OAR can see it.
+        aggressor->SetGraphVariableInt("StaggerReactionFHB", 0);
+        WeaponStaggerStates::Signal(aggressor, defender,
+                                    WeaponStaggerStates::SelectParryReaction(defender));
         result.bIgnoreHit = true;
         Gameplay::ApplyLargeStagger(aggressor, defender);
         Gameplay::SpawnBlockEffects(defender, false, true);

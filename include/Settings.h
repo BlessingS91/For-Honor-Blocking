@@ -98,4 +98,7 @@ namespace Settings {
     void Load();
     void Save();
     void ResetToDefaults();
+    // Called after startup and whenever the Debug Logging option is saved.
+    // Disabled means no runtime logging; startup diagnostics are preserved.
+    void ApplyRuntimeLogging();
 }

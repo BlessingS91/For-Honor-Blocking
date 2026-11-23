@@ -1,22 +1,22 @@
 #include "Blocking.h"
 
 #include <SKSEMenuFramework.h>
-
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <string>
 #include <utility>
 
-#include "AttackTrackingMode.h"
 #include "DirectionalHandler.h"
+#include "Events.h"
 #include "Gameplay.h"
 #include "NPCDirectionalBlock.h"
 #include "Parry.h"
 #include "PoiseAPI.h"
 #include "Settings.h"
-#include "Unblockables.h"
 #include "logger.h"
+#include "Unblockables.h"
+#include "WeaponStaggerStates.h"
 
 namespace Blocking {
     const char* GraphDirectionName(std::int32_t value) {
@@ -34,9 +34,22 @@ namespace Blocking {
         }
     }
     namespace {
+        bool IsGuarding(RE::Actor* defender, std::int32_t allBlock) {
+            if (!defender) {
+                return false;
+            }
+            bool graphBlocking = false;
+            defender->GetGraphVariableBool("IsBlocking", graphBlocking);
+            const bool npcDefender = !defender->IsPlayerRef();
+            return defender->IsBlocking() || graphBlocking ||
+                   (npcDefender && NPCDirectionalBlock::GetDirection(defender) != 0) || allBlock == 1;
+        }
+
         float GetAllBlockReduction(RE::Actor* defender, bool powerAttack) {
             const auto* actorValues = defender->AsActorValueOwner();
-            const float blockSkill = std::clamp(actorValues->GetActorValue(RE::ActorValue::kBlock), 0.0f, 100.0f);
+            const float blockSkill = actorValues
+                ? std::clamp(actorValues->GetActorValue(RE::ActorValue::kBlock), 0.0f, 100.0f)
+                : 0.0f;
             float shieldArmor = 0.0f;
             if (auto* equipped = defender->GetEquippedObject(true)) {
                 if (auto* shield = equipped->As<RE::TESObjectARMO>()) {
@@ -114,13 +127,34 @@ namespace Blocking {
             if (!aggressor || !defender) {
                 return result;
             }
-            // Player-only unblockables must bypass parry and directional blocking.
-            // A reaction can be selected even against a defender who is not blocking.
-            if (aggressor->IsPlayerRef() && Unblockables::IsUnblockable(aggressor)) {
-                Unblockables::OnPrecisionPreHit(aggressor, defender);
-                // Unblockables force a reaction but deal no direct weapon HP damage.
-                result.modifiers.push_back({PRECISION_API::PreHitModifier::ModifierType::Damage,
-                                            PRECISION_API::PreHitModifier::ModifierOperation::Multiplicative, 0.0f});
+            // Unblockable attacks bypass ordinary guard/parry calculations.
+            // Reactions are now signaled exclusively through StaggerReactionFHB.
+            if (Unblockables::IsUnblockable(aggressor)) {
+                std::int32_t zoneAttack = 0;
+                const bool isZoneAttack =
+                    aggressor->GetGraphVariableInt("ZoneAttackFHB", zoneAttack) && zoneAttack == 1;
+
+                // Preserve legacy unblockable-side effects while retiring the
+                // old UnblockableReactionFHB graph variable.
+                if (!isZoneAttack) {
+                    Unblockables::OnPrecisionPreHit(aggressor, defender);
+                }
+
+                std::int32_t allBlock = 0;
+                defender->GetGraphVariableInt("AllBlockFHB", allBlock);
+                // IsGuarding includes AllBlockFHB == 1 even if Skyrim does not
+                // report an actual block. Use the same block-slide follow-up
+                // for ordinary blocking and the all-block stagger animation.
+                const bool effectiveBlock = IsGuarding(defender, allBlock);
+
+                // Zone attacks keep their own 3xxx stagger reaction, regardless
+                // of block state; effectiveBlock only affects the follow-up.
+                const auto reaction = isZoneAttack
+                    ? WeaponStaggerStates::Reaction::ZoneAttack
+                    : (effectiveBlock ? WeaponStaggerStates::Reaction::UnblockableBlocked
+                                      : WeaponStaggerStates::Reaction::UnblockableUnblocked);
+                WeaponStaggerStates::Signal(defender, aggressor, reaction, effectiveBlock);
+
                 NotifyHonorCombatReset(aggressor);
                 return result;
             }
@@ -133,18 +167,13 @@ namespace Blocking {
             const bool successRead = aggressor->GetGraphVariableInt("ParrySuccessFHB", parrySuccess);
             const bool attackerParrying = stateRead && parryState == 1;
             const bool attackerCounterattacking = aggressor->IsPlayerRef() && successRead && parrySuccess == 1;
-            if (Settings::debugLogging) {
-                logger::info(
-                    "[PARRY ROUTE] Attacker={} Defender={} "
-                    "StateRead={} State={} SuccessRead={} Success={} DefenderWindow={}",
-                    aggressor->GetName(), defender->GetName(), stateRead, parryState, successRead, parrySuccess,
-                    parryWindow);
-            }
             std::int32_t defenderParrySuccess = 0;
             const bool defenderParryProtected =
                 defender->IsPlayerRef() && defender->GetGraphVariableInt("ParrySuccessFHB", defenderParrySuccess) &&
                 defenderParrySuccess == 1;
             if (defenderParrying || defenderParryProtected || attackerParrying || attackerCounterattacking) {
+                // Parry::OnPreHit signals successful reactions before triggering
+                // stagger, so animation selection can see StaggerReactionFHB.
                 return Parry::OnPreHit(hitData);
             }
             std::int32_t allBlock = 0;
@@ -155,35 +184,29 @@ namespace Blocking {
                 NotifyHonorCombatReset(aggressor);
                 return result;
             }
-            if (!defender->IsBlocking() && allBlock != 1) {
+            const bool npcDefender = !defender->IsPlayerRef();
+            if (!IsGuarding(defender, allBlock)) {
                 NotifyHonorCombatReset(aggressor);
                 return result;
             }
             std::int32_t attackDirection = 0;
             std::int32_t blockDirection = 0;
             const bool gotAttackDirection = aggressor->GetGraphVariableInt("AttackDirectionFHB", attackDirection);
-            const bool npcDefender = !defender->IsPlayerRef();
             const bool gotBlockDirection = npcDefender
-                                               ? ((blockDirection = NPCDirectionalBlock::GetDirection(defender)) != 0)
-                                               : defender->GetGraphVariableInt("BlockDirectionFHB", blockDirection);
+                ? ((blockDirection = NPCDirectionalBlock::GetDirection(defender)) != 0)
+                : defender->GetGraphVariableInt("BlockDirectionFHB", blockDirection);
             if (!gotAttackDirection || (!gotBlockDirection && allBlock != 1)) {
                 if (Settings::debugLogging) {
                     logger::info(
-                        "PRECISION BLOCK | Direction read failed | AttackDirectionFHB={} | DefenderDirection={}",
+                        "[BLOCK] Missing graph direction: attack={} defender={}",
                         gotAttackDirection ? std::to_string(attackDirection) : "FAILED",
                         gotBlockDirection ? std::to_string(blockDirection) : "FAILED");
                 }
                 return result;
             }
-            logger::info(
-                "[BLOCK DEBUG] Defender={} IsBlocking={} AttackRead={} AttackDirection={} BlockRead={} "
-                "BlockDirection={}",
-                defender->GetName(), defender->IsBlocking(), gotAttackDirection, attackDirection, gotBlockDirection,
-                blockDirection);
-            const bool successful =
-                npcDefender
-                    ? NPCDirectionalBlock::IsSuccessfulBlock(attackDirection, defender, allBlock == 1)
-                    : DirectionalHandler::IsSuccessfulBlock(attackDirection, blockDirection, allBlock == 1, false);
+            const bool successful = npcDefender
+                ? NPCDirectionalBlock::IsSuccessfulBlock(attackDirection, defender, allBlock == 1)
+                : DirectionalHandler::IsSuccessfulBlock(attackDirection, blockDirection, allBlock == 1, false);
             const bool powerAttack = aggressor->IsPowerAttacking();
             const auto* actorValueOwner = defender->AsActorValueOwner();
             const float blockSkillLevel =
@@ -197,11 +220,10 @@ namespace Blocking {
                 defender->AsActorValueOwner()->DamageActorValue(RE::ActorValue::kStamina, staminaCost);
             }
             if (Settings::debugLogging) {
-                logger::info(
-                    "PRECISION BLOCK | AttackDirectionFHB={} ({}) | DefenderDirection={} ({}) | Type={} | RESULT={}",
-                    attackDirection, GraphDirectionName(attackDirection), blockDirection,
-                    GraphDirectionName(blockDirection), powerAttack ? "POWER" : "LIGHT",
-                    successful ? "SUCCESS" : "FAIL");
+                logger::info("[BLOCK] {} attack={} guard={} type={} result={}",
+                             defender->GetName(), GraphDirectionName(attackDirection),
+                             GraphDirectionName(blockDirection), powerAttack ? "POWER" : "LIGHT",
+                             successful ? "SUCCESS" : "FAIL");
             }
             NotifyHonorCombatReset(aggressor);
             if (!successful) {
@@ -223,29 +245,18 @@ namespace Blocking {
                                         PRECISION_API::PreHitModifier::ModifierOperation::Multiplicative,
                                         fhbMultiplier});
             if (powerAttack) {
-                if (Settings::debugLogging) {
-                    logger::info(
-                        "PRECISION BLOCK | Successful POWER block | BlockSkill={} | Reduction={} | "
-                        "Damage/Stagger multiplier={} | Attacker Stagger={} | Defender Stagger={}",
-                        blockSkillLevel, reduction, damageMultiplier, Settings::powerAttackerStagger,
-                        Settings::powerDefenderStagger);
-                }
                 return result;
             }
-            auto* empoweredBlockPerk = RE::TESForm::LookupByEditorID<RE::BGSPerk>("HBLOCK_EmpoweredBlock");
+            const char* perkID = Settings::superiorBlockPerk.empty()
+                                     ? "HBLOCK_EmpoweredBlock"
+                                     : Settings::superiorBlockPerk.c_str();
+            auto* empoweredBlockPerk = RE::TESForm::LookupByEditorID<RE::BGSPerk>(perkID);
             const bool hasEmpoweredBlock = empoweredBlockPerk && defender->HasPerk(empoweredBlockPerk);
             const bool useLargeStagger = !Settings::empoweredBlockRequired || hasEmpoweredBlock;
             if (useLargeStagger) {
                 Gameplay::ApplyLargeStagger(aggressor, defender);
             } else {
                 Gameplay::ApplyNormalStagger(aggressor, defender);
-            }
-            if (Settings::debugLogging) {
-                logger::info(
-                    "PRECISION BLOCK | Successful LIGHT block | BlockSkill={} | Reduction={} | "
-                    "Damage/Stagger multiplier={} | Attacker Stagger={} | Defender Stagger={} | Recoil={}",
-                    blockSkillLevel, reduction, damageMultiplier, Settings::lightAttackerStagger,
-                    Settings::lightDefenderStagger, useLargeStagger ? "LARGE" : "NORMAL");
             }
             return result;
         }
@@ -254,28 +265,29 @@ namespace Blocking {
         if (!attacker || !target) {
             return damage;
         }
-        // The blocking module does not modify poise damage for player unblockables.
-        // This passes through the original poise damage; it does NOT zero it out.
-        if (attacker->IsPlayerRef() && Unblockables::IsUnblockable(attacker)) {
+        // Any unblockable bypasses block-specific poise reduction.
+        // Its original poise damage is left unchanged for Skyrim/perks.
+        if (Unblockables::IsUnblockable(attacker)) {
             return damage;
         }
         std::int32_t allBlock = 0;
         target->GetGraphVariableInt("AllBlockFHB", allBlock);
-        if (!target->IsBlocking() && allBlock != 1) {
+        const bool npcDefender = !target->IsPlayerRef();
+        if (!IsGuarding(target, allBlock)) {
             return damage;
         }
         std::int32_t attackDirection = 0;
         std::int32_t blockDirection = 0;
         const bool gotAttackDirection = attacker->GetGraphVariableInt("AttackDirectionFHB", attackDirection);
-        const bool npcDefender = !target->IsPlayerRef();
-        const bool gotBlockDirection = npcDefender ? ((blockDirection = NPCDirectionalBlock::GetDirection(target)) != 0)
-                                                   : target->GetGraphVariableInt("BlockDirectionFHB", blockDirection);
+        const bool gotBlockDirection = npcDefender
+            ? ((blockDirection = NPCDirectionalBlock::GetDirection(target)) != 0)
+            : target->GetGraphVariableInt("BlockDirectionFHB", blockDirection);
         if (!gotAttackDirection || (!gotBlockDirection && allBlock != 1)) {
             return damage;
         }
-        const bool successful =
-            npcDefender ? NPCDirectionalBlock::IsSuccessfulBlock(attackDirection, target, allBlock == 1)
-                        : DirectionalHandler::IsSuccessfulBlock(attackDirection, blockDirection, allBlock == 1, false);
+        const bool successful = npcDefender
+            ? NPCDirectionalBlock::IsSuccessfulBlock(attackDirection, target, allBlock == 1)
+            : DirectionalHandler::IsSuccessfulBlock(attackDirection, blockDirection, allBlock == 1, false);
         if (!successful) {
             return damage;
         }
@@ -319,28 +331,6 @@ namespace Blocking {
     void RenderSettings() {
         namespace ui = ImGuiMCP;
         ui::Text("For Honor Blocking");
-        ui::Separator();
-
-        ui::Text("Attack Direction Detection - Player + NPC");
-        bool useWeaponTip = AttackTrackingMode::useWeaponTip.load(std::memory_order_relaxed);
-        if (ui::Checkbox("Use Weapon Tip Tracking (unchecked = Hand)", &useWeaponTip)) {
-            AttackTrackingMode::useWeaponTip.store(useWeaponTip, std::memory_order_relaxed);
-            Settings::Save();
-        }
-        ui::Text("Weapon Tip uses the equipped weapon model; falls back to Hand if unavailable.");
-        ui::Text("Top requires BOTH: above the player's head and within the center band.");
-        ui::Text("Higher head offset = harder Top; wider center band = easier Top.");
-        float topHeadHeightOffset = AttackTrackingMode::topHeadHeightOffset.load(std::memory_order_relaxed);
-        if (ui::SliderFloat("Top - Head Height Offset (game units)", &topHeadHeightOffset, -100.0f, 100.0f, "%.1f")) {
-            AttackTrackingMode::topHeadHeightOffset.store(topHeadHeightOffset, std::memory_order_relaxed);
-            Settings::Save();
-        }
-        float topCenterHalfWidth = AttackTrackingMode::topCenterHalfWidth.load(std::memory_order_relaxed);
-        if (ui::SliderFloat("Top - Center Half-Width (game units)", &topCenterHalfWidth, 0.0f, 100.0f, "%.1f")) {
-            AttackTrackingMode::topCenterHalfWidth.store(topCenterHalfWidth, std::memory_order_relaxed);
-            Settings::Save();
-        }
-
         ui::Separator();
         ui::Text("Damage Reduction from Block Skill");
         ui::Text("Controls how much damage is reduced based on the defender's Block skill.");
@@ -396,13 +386,13 @@ namespace Blocking {
         ui::Separator();
         ui::Text("Block Stamina Consumption");
         ui::Text("Controls stamina consumed when blocking an incoming attack.");
-#define STAMINA_SLIDER(label, setting)                                    \
-    do {                                                                  \
-        const float previous = Settings::setting;                         \
+#define STAMINA_SLIDER(label, setting)                            \
+    do {                                                          \
+        const float previous = Settings::setting;                 \
         ui::SliderFloat(label, &Settings::setting, 0.0f, 100.0f, "%.1f"); \
-        if (Settings::setting != previous) {                              \
-            Settings::Save();                                             \
-        }                                                                 \
+        if (Settings::setting != previous) {                      \
+            Settings::Save();                                     \
+        }                                                         \
     } while (false)
         STAMINA_SLIDER("One-Handed Sword", staminaOneHandSword);
         STAMINA_SLIDER("Dagger", staminaDagger);
