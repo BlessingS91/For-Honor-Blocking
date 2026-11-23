@@ -4,16 +4,34 @@
     "replaceOnEcho": true,
     "conditions": [
         {
-            "condition": "CompareValues",
+            "condition": "AND",
             "requiredVersion": "1.0.0.0",
-            "Value A": {
-                "graphVariable": "UnblockableReactionFHB",
-                "graphVariableType": "Int"
-            },
-            "Comparison": "==",
-            "Value B": {
-                "value": 2.0
-            }
+            "Conditions": [
+                {
+                    "condition": "CompareValues",
+                    "requiredVersion": "1.0.0.0",
+                    "Value A": {
+                        "graphVariable": "StaggerReactionFHB",
+                        "graphVariableType": "Int"
+                    },
+                    "Comparison": ">=",
+                    "Value B": {
+                        "value": 1000.0
+                    }
+                },
+                {
+                    "condition": "CompareValues",
+                    "requiredVersion": "1.0.0.0",
+                    "Value A": {
+                        "graphVariable": "StaggerReactionFHB",
+                        "graphVariableType": "Int"
+                    },
+                    "Comparison": "<",
+                    "Value B": {
+                        "value": 3000.0
+                    }
+                }
+            ]
         },
         {
             "condition": "HasMagicEffect",

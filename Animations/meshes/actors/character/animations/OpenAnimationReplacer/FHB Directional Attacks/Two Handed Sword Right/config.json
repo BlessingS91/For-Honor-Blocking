@@ -1,6 +1,6 @@
 {
     "name": "Two Handed Sword Right",
-    "priority": 1002210,
+    "priority": 10000000,
     "conditions": [
         {
             "condition": "IsEquippedType",

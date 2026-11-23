@@ -1,6 +1,6 @@
 {
     "name": "FHB 1H Parry",
-    "priority": 10021000,
+    "priority": 11000000,
     "conditions": [
         {
             "condition": "OR",
@@ -143,6 +143,40 @@
                         {
                             "condition": "IsAttacking",
                             "requiredVersion": "1.0.0.0"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "condition": "OR",
+            "requiredVersion": "1.0.0.0",
+            "Conditions": [
+                {
+                    "condition": "TARGET",
+                    "requiredVersion": "1.3.0.0",
+                    "Target type": {
+                        "value": 1.0
+                    },
+                    "Conditions": [
+                        {
+                            "condition": "IsBlocking",
+                            "requiredVersion": "1.1.0.0",
+                            "negated": true
+                        }
+                    ]
+                },
+                {
+                    "condition": "TARGET",
+                    "requiredVersion": "1.3.0.0",
+                    "Target type": {
+                        "value": 4.0
+                    },
+                    "Conditions": [
+                        {
+                            "condition": "IsBlocking",
+                            "requiredVersion": "1.1.0.0",
+                            "negated": true
                         }
                     ]
                 }

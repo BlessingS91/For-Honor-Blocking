@@ -5,18 +5,6 @@
     "replaceOnEcho": true,
     "conditions": [
         {
-            "condition": "CompareValues",
-            "requiredVersion": "1.0.0.0",
-            "Value A": {
-                "graphVariable": "UnblockableReactionFHB",
-                "graphVariableType": "Int"
-            },
-            "Comparison": "==",
-            "Value B": {
-                "value": 1.0
-            }
-        },
-        {
             "condition": "IsEquippedType",
             "requiredVersion": "1.0.0.0",
             "Type": {
@@ -32,6 +20,36 @@
                 "editorID": "WeaptypeJavelin"
             },
             "Left hand": false
+        },
+        {
+            "condition": "OR",
+            "requiredVersion": "1.0.0.0",
+            "Conditions": [
+                {
+                    "condition": "CompareValues",
+                    "requiredVersion": "1.0.0.0",
+                    "Value A": {
+                        "graphVariable": "StaggerReactionFHB",
+                        "graphVariableType": "Int"
+                    },
+                    "Comparison": "==",
+                    "Value B": {
+                        "value": 3102.0
+                    }
+                },
+                {
+                    "condition": "CompareValues",
+                    "requiredVersion": "1.0.0.0",
+                    "Value A": {
+                        "graphVariable": "StaggerReactionFHB",
+                        "graphVariableType": "Int"
+                    },
+                    "Comparison": "==",
+                    "Value B": {
+                        "value": 1102.0
+                    }
+                }
+            ]
         }
     ]
 }

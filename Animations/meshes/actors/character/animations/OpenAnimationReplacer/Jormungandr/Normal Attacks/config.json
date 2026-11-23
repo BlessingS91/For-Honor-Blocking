@@ -1,0 +1,14 @@
+{
+    "name": "Normal Attacks",
+    "priority": 8076010,
+    "conditions": [
+        {
+            "condition": "IsEquippedType",
+            "requiredVersion": "1.0.0.0",
+            "Type": {
+                "value": 10.0
+            },
+            "Left hand": false
+        }
+    ]
+}

@@ -1,0 +1,14 @@
+{
+    "name": "Sprint Attacks",
+    "priority": 8076011,
+    "conditions": [
+        {
+            "condition": "IsEquippedType",
+            "requiredVersion": "1.0.0.0",
+            "Type": {
+                "value": 10.0
+            },
+            "Left hand": false
+        }
+    ]
+}

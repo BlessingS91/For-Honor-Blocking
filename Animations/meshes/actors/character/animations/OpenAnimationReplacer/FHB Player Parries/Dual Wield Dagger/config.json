@@ -1,6 +1,6 @@
 {
     "name": "FHB Dual Daggers",
-    "priority": 100210,
+    "priority": 10021000,
     "conditions": [
         {
             "condition": "IsEquippedType",

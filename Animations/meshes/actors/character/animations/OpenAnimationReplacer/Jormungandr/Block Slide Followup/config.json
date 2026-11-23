@@ -1,0 +1,35 @@
+{
+    "name": "Block Slide Followup",
+    "priority": 8076017,
+    "conditions": [
+        {
+            "condition": "IsEquippedType",
+            "requiredVersion": "1.0.0.0",
+            "Type": {
+                "value": 10.0
+            },
+            "Left hand": false
+        },
+        {
+            "condition": "TARGET",
+            "requiredVersion": "1.3.0.0",
+            "Target type": {
+                "value": 4.0
+            },
+            "Conditions": [
+                {
+                    "condition": "CompareValues",
+                    "requiredVersion": "1.0.0.0",
+                    "Value A": {
+                        "graphVariable": "FollowupFHB",
+                        "graphVariableType": "Int"
+                    },
+                    "Comparison": "==",
+                    "Value B": {
+                        "value": 4.0
+                    }
+                }
+            ]
+        }
+    ]
+}

@@ -1,0 +1,37 @@
+{
+    "name": "Zone Attack Knockdown",
+    "priority": 900000003,
+    "replaceOnEcho": true,
+    "conditions": [
+        {
+            "condition": "AND",
+            "requiredVersion": "1.0.0.0",
+            "Conditions": [
+                {
+                    "condition": "CompareValues",
+                    "requiredVersion": "1.0.0.0",
+                    "Value A": {
+                        "graphVariable": "StaggerReactionFHB",
+                        "graphVariableType": "Int"
+                    },
+                    "Comparison": ">=",
+                    "Value B": {
+                        "value": 3000.0
+                    }
+                },
+                {
+                    "condition": "CompareValues",
+                    "requiredVersion": "1.0.0.0",
+                    "Value A": {
+                        "graphVariable": "StaggerReactionFHB",
+                        "graphVariableType": "Int"
+                    },
+                    "Comparison": "<",
+                    "Value B": {
+                        "value": 4000.0
+                    }
+                }
+            ]
+        }
+    ]
+}

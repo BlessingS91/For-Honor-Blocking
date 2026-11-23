@@ -1,6 +1,6 @@
 {
     "name": "One Hand Axe Mace Left",
-    "priority": 1002201,
+    "priority": 10000002,
     "conditions": [
         {
             "condition": "AND",
@@ -45,12 +45,26 @@
             ]
         },
         {
-            "condition": "IsEquippedType",
+            "condition": "OR",
             "requiredVersion": "1.0.0.0",
-            "Type": {
-                "value": 3.0
-            },
-            "Left hand": false
+            "Conditions": [
+                {
+                    "condition": "IsEquippedType",
+                    "requiredVersion": "1.0.0.0",
+                    "Type": {
+                        "value": 3.0
+                    },
+                    "Left hand": false
+                },
+                {
+                    "condition": "IsEquippedType",
+                    "requiredVersion": "1.0.0.0",
+                    "Type": {
+                        "value": 4.0
+                    },
+                    "Left hand": false
+                }
+            ]
         },
         {
             "condition": "IsActorBase",

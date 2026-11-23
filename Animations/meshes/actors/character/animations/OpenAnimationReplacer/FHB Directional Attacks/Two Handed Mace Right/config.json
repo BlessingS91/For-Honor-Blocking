@@ -1,6 +1,6 @@
 {
     "name": "Two Handed Mace Right",
-    "priority": 1002208,
+    "priority": 10000005,
     "conditions": [
         {
             "condition": "IsEquippedType",

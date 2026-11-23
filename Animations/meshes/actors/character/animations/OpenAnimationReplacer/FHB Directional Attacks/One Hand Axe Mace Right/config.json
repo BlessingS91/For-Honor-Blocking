@@ -1,14 +1,36 @@
 {
     "name": "One Hand Axe Mace Right",
-    "priority": 1002200,
+    "priority": 10000003,
     "conditions": [
         {
-            "condition": "IsEquippedType",
+            "condition": "OR",
             "requiredVersion": "1.0.0.0",
-            "Type": {
-                "value": 3.0
-            },
-            "Left hand": false
+            "Conditions": [
+                {
+                    "condition": "IsEquippedType",
+                    "requiredVersion": "1.0.0.0",
+                    "Type": {
+                        "value": 3.0
+                    },
+                    "Left hand": false
+                },
+                {
+                    "condition": "IsEquippedType",
+                    "requiredVersion": "1.0.0.0",
+                    "Type": {
+                        "value": 4.0
+                    },
+                    "Left hand": false
+                }
+            ]
+        },
+        {
+            "condition": "IsActorBase",
+            "requiredVersion": "1.0.0.0",
+            "Actor base": {
+                "pluginName": "Skyrim.esm",
+                "formID": "7"
+            }
         },
         {
             "condition": "AND",
@@ -51,14 +73,6 @@
                     "Left hand": true
                 }
             ]
-        },
-        {
-            "condition": "IsActorBase",
-            "requiredVersion": "1.0.0.0",
-            "Actor base": {
-                "pluginName": "Skyrim.esm",
-                "formID": "7"
-            }
         },
         {
             "condition": "CompareValues",
