@@ -52,15 +52,12 @@ namespace WeaponStaggerStates {
     // standing heavy-stagger parry. All other weapon loadouts knock down.
     Reaction SelectParryReaction(RE::Actor* parryingActor);
 
-    // Writes StaggerReactionFHB (weapon-specific animation reaction) and
-    // FollowupFHB (1 regular unblockable, 2 zone, 3 parry, 4 block-slide)
-    // directly to the defender on hit. Normal block and AllBlockFHB both
-    // count as effective blocking for the follow-up. The reaction auto-
-    // clears after 1 second; only stagger-stop clears the follow-up.
-    // For zone attacks, effectiveBlock does not change the 3xxx reaction.
+    // Selects the existing weapon-specific OAR stagger animation.
+    // The graph variable is cleared on stagger exit by Events.cpp.
+    // effectiveBlock is retained for compatibility with existing callers.
     bool Signal(RE::Actor* reactionTarget, RE::Actor* source, Reaction reaction,
                 bool effectiveBlock = false);
 
-    // Called by staggerStop / SBF_StaggerStop only. Block-stop never clears it.
-    void ResetFollowup(RE::Actor* reactionTarget);
+    // Cast the spell identified by the actual stagger animation annotation.
+    void CastStaggerSpell(RE::Actor* reactionTarget, std::uint32_t spellID);
 }

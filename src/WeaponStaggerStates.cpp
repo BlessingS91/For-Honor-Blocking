@@ -5,50 +5,43 @@
 
 #include <chrono>
 #include <cstdint>
-#include <mutex>
 #include <thread>
-#include <unordered_map>
 
 #include "Settings.h"
 #include "logger.h"
 
 namespace {
-    using namespace std::chrono_literals;
-
     constexpr const char* kReactionVariable = "StaggerReactionFHB";
-    constexpr const char* kFollowupVariable = "FollowupFHB";
-    constexpr auto kReactionSignalDuration = 1000ms;
 
-    std::mutex resetMutex;
-    std::unordered_map<RE::FormID, std::uint64_t> resetGenerations;
-    std::uint64_t nextGeneration = 0;
+    void CastSelfSpell(RE::Actor* actor, const char* plugin, std::uint32_t id, bool optional)
+    {
+        if (!actor || id == 0) return;
+        auto* dataHandler = RE::TESDataHandler::GetSingleton();
+        auto* spell = dataHandler ? dataHandler->LookupForm<RE::SpellItem>(id, plugin) : nullptr;
+        if (!spell) {
+            if (optional) {
+                logger::info("[FHB STAGGER SPELL] Optional form unavailable plugin={} local={:03X}", plugin, id);
+            } else {
+                logger::warn("[FHB STAGGER SPELL] Missing native form plugin={} local={:03X}", plugin, id);
+            }
+            return;
+        }
+        auto* caster = actor->GetMagicCaster(RE::MagicSystem::CastingSource::kInstant);
+        if (!caster) {
+            logger::warn("[FHB STAGGER SPELL] No instant caster actor={:08X} plugin={} local={:03X}",
+                actor->GetFormID(), plugin, id);
+            return;
+        }
+        caster->CastSpellImmediate(spell, false, actor, 1.0f, false, 0.0f, actor);
+        logger::info("[FHB STAGGER SPELL] Submitted actor={:08X} plugin={} local={:03X} full={:08X}",
+            actor->GetFormID(), plugin, id, spell->GetFormID());
+    }
 
     // Use the equipped weapon's keyword rather than its display name;
     // localization and custom names should not affect parry classification.
     bool HasKatanaKeyword(RE::TESObjectWEAP* weapon)
     {
         return weapon && weapon->HasKeywordByEditorID("WeapTypeKatana");
-    }
-
-    // Follow-up categories are independent of the weapon-specific state.
-    // A blocked unblockable and a blocked zone both provide the same block-
-    // slide follow-up, including when AllBlockFHB fakes the normal block.
-    std::int32_t GetFollowupType(WeaponStaggerStates::Reaction reaction, bool effectiveBlock)
-    {
-        using WeaponStaggerStates::Reaction;
-        switch (reaction) {
-        case Reaction::UnblockableBlocked:
-            return 4; // Block-slide follow-up (including all-block).
-        case Reaction::UnblockableUnblocked:
-            return 1;
-        case Reaction::ZoneAttack:
-            return effectiveBlock ? 4 : 2; // Preserve the 3xxx zone stagger.
-        case Reaction::ParryKnockdown:
-        case Reaction::ParryStanding:
-            return 3;
-        default:
-            return 0;
-        }
     }
 
     WeaponStaggerStates::WeaponClass ClassifyHand(RE::TESForm* equipped)
@@ -138,28 +131,114 @@ namespace WeaponStaggerStates {
             ? Reaction::ParryStanding : Reaction::ParryKnockdown;
     }
 
-    void ResetFollowup(RE::Actor* reactionTarget)
+    // The animation event is authoritative. Each spell lookup/cast is independent:
+    // a missing native form must not prevent the optional Balance Patch cast.
+    void CastStaggerSpell(RE::Actor* reactionTarget, std::uint32_t spellID)
     {
         if (!reactionTarget) {
+            logger::warn("[FHB STAGGER SPELL] No reaction target for {:03X}", spellID);
             return;
         }
-        // Only stagger-stop events close an active follow-up. Ordinary
-        // block-stop events must not erase the block-slide window.
-        std::int32_t current = 0;
-        reactionTarget->GetGraphVariableInt(kFollowupVariable, current);
-        reactionTarget->SetGraphVariableInt(kFollowupVariable, 0);
-        if (Settings::debugLogging && current != 0) {
-            logger::info("[FHB FOLLOWUP] STAGGER STOP actor={} cleared={}",
-                reactionTarget->GetName(), current);
+        const auto handle = reactionTarget->GetHandle();
+        const auto* tasks = SKSE::GetTaskInterface();
+        if (!handle || !tasks) {
+            logger::warn("[FHB STAGGER SPELL] Cannot queue actor={:08X} spell={:03X}",
+                reactionTarget->GetFormID(), spellID);
+            return;
         }
+
+        tasks->AddTask([handle, spellID, tasks]() {
+            auto actor = handle.get();
+            if (!actor) {
+                logger::warn("[FHB STAGGER SPELL] Actor handle expired for {:03X}", spellID);
+                return;
+            }
+            auto* dataHandler = RE::TESDataHandler::GetSingleton();
+            auto* caster = actor->GetMagicCaster(RE::MagicSystem::CastingSource::kInstant);
+            if (!dataHandler || !caster) {
+                logger::warn("[FHB STAGGER SPELL] Cannot cast actor={:08X} spell={:03X} dataHandler={} caster={}",
+                    actor->GetFormID(), spellID, dataHandler != nullptr, caster != nullptr);
+                return;
+            }
+
+            const auto castSelf = [&](const char* plugin, std::uint32_t id, bool optional) {
+                CastSelfSpell(actor.get(), plugin, id, optional);
+            };
+
+            // The event ID selects exactly one spell bundle. Form IDs are local
+            // to their own plugin; each lookup is independent.
+            switch (spellID) {
+            case 0x81A:  // Block slide (actual block or all-block stagger).
+                castSelf("For Honor Blocking.esp", 0x81A, false);
+                castSelf("For Honor Balance Patch.esp", 0x879, true);
+                // Only the new, separate Reforged cooldown is delayed.
+                // Do not schedule anything if the optional spell is unavailable.
+                if (dataHandler->LookupForm<RE::SpellItem>(0x610, "For Honor Balance Patch.esp")) {
+                    std::thread([handle, tasks]() {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+                        tasks->AddTask([handle]() {
+                            if (auto target = handle.get()) {
+                                CastSelfSpell(target.get(), "For Honor Balance Patch.esp", 0x610, true);
+                            }
+                        });
+                    }).detach();
+                }
+                break;
+            case 0x81D:  // Unblockable knockdown.
+                castSelf("For Honor Blocking.esp", 0x81D, false);
+                castSelf("For Honor Balance Patch.esp", 0x81A, true);
+                // Delay only the stumble knockdown self cooldown; follow-up stays immediate.
+                if (dataHandler->LookupForm<RE::SpellItem>(0x8BA, "For Honor Balance Patch.esp")) {
+                    std::thread([handle, tasks]() {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(3300));
+                        tasks->AddTask([handle]() {
+                            if (auto target = handle.get()) {
+                                CastSelfSpell(target.get(), "For Honor Balance Patch.esp", 0x8BA, true);
+                            }
+                        });
+                    }).detach();
+                }
+                break;
+            case 0x818:  // Parry knockdown.
+                castSelf("For Honor Blocking.esp", 0x818, false);
+                castSelf("For Honor Balance Patch.esp", 0x86D, true);
+                // Delay only the parry knockdown self cooldown; follow-up stays immediate.
+                if (dataHandler->LookupForm<RE::SpellItem>(0x8BB, "For Honor Balance Patch.esp")) {
+                    std::thread([handle, tasks]() {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+                        tasks->AddTask([handle]() {
+                            if (auto target = handle.get()) {
+                                CastSelfSpell(target.get(), "For Honor Balance Patch.esp", 0x8BB, true);
+                            }
+                        });
+                    }).detach();
+                }
+                break;
+            case 0x821:  // Standing parry.
+                castSelf("For Honor Blocking.esp", 0x821, false);
+                castSelf("For Honor Balance Patch.esp", 0x8B1, true);
+                // Standing parry uses the same self cooldown as parry knockdown.
+                if (dataHandler->LookupForm<RE::SpellItem>(0x8BB, "For Honor Balance Patch.esp")) {
+                    std::thread([handle, tasks]() {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2300));
+                        tasks->AddTask([handle]() {
+                            if (auto target = handle.get()) {
+                                CastSelfSpell(target.get(), "For Honor Balance Patch.esp", 0x8BB, true);
+                            }
+                        });
+                    }).detach();
+                }
+                break;
+            default:
+                logger::warn("[FHB STAGGER SPELL] Unknown event spell {:03X}", spellID);
+                break;
+            }
+        });
     }
 
-    bool Signal(RE::Actor* reactionTarget, RE::Actor* source, Reaction reaction, bool effectiveBlock)
+    bool Signal(RE::Actor* reactionTarget, RE::Actor* source, Reaction reaction, bool /*effectiveBlock*/)
     {
-        if (!reactionTarget || !source || reactionTarget == source) {
-            return false;
-        }
-
+        if (!reactionTarget || !source || reactionTarget == source) return false;
         const auto loadout = GetLoadout(source);
         const auto state = ResolveState(reaction, loadout);
         if (!reactionTarget->SetGraphVariableInt(kReactionVariable, state)) {
@@ -167,60 +246,10 @@ namespace WeaponStaggerStates {
                 reactionTarget->GetName(), kReactionVariable);
             return false;
         }
-
-        // The hit directly assigns the defender's follow-up. No pending
-        // queue or second activation event: the player's animation reads
-        // this value on its current target whenever it checks conditions.
-        const auto followupType = GetFollowupType(reaction, effectiveBlock);
-        if (!reactionTarget->SetGraphVariableInt(kFollowupVariable, followupType)) {
-            logger::warn("[FHB FOLLOWUP] {} missing int graph variable {}",
-                reactionTarget->GetName(), kFollowupVariable);
-        }
-
-        const auto handle = reactionTarget->GetHandle();
-        const auto* tasks = SKSE::GetTaskInterface();
-        if (!handle || !tasks) {
-            reactionTarget->SetGraphVariableInt(kReactionVariable, 0);
-            reactionTarget->SetGraphVariableInt(kFollowupVariable, 0);
-            return false;
-        }
-
-        const auto actorID = reactionTarget->GetFormID();
-        std::uint64_t generation;
-        {
-            std::scoped_lock lock(resetMutex);
-            generation = ++nextGeneration;
-            resetGenerations[actorID] = generation;
-        }
-
-        logger::info("[FHB WEAPON REACTION] target={} type={} right={} left={} state={}",
-            reactionTarget->GetName(), static_cast<std::int32_t>(reaction),
-            static_cast<std::int32_t>(loadout.right),
-            static_cast<std::int32_t>(loadout.left), state);
         if (Settings::debugLogging) {
-            logger::info("[FHB FOLLOWUP] ASSIGNED actor={} reaction={} effectiveBlock={} type={}",
-                reactionTarget->GetName(), static_cast<std::int32_t>(reaction), effectiveBlock, followupType);
+            logger::info("[FHB WEAPON REACTION] target={} type={} state={}",
+                reactionTarget->GetName(), static_cast<std::int32_t>(reaction), state);
         }
-
-        std::thread([handle, actorID, generation, state, tasks]() {
-            std::this_thread::sleep_for(kReactionSignalDuration);
-            tasks->AddTask([handle, actorID, generation, state]() {
-                {
-                    std::scoped_lock lock(resetMutex);
-                    const auto it = resetGenerations.find(actorID);
-                    if (it == resetGenerations.end() || it->second != generation) {
-                        return;
-                    }
-                    resetGenerations.erase(it);
-                }
-                if (auto actor = handle.get()) {
-                    std::int32_t current = 0;
-                    if (actor->GetGraphVariableInt(kReactionVariable, current) && current == state) {
-                        actor->SetGraphVariableInt(kReactionVariable, 0);
-                    }
-                }
-            });
-        }).detach();
         return true;
     }
 }

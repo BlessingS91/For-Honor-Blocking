@@ -4,6 +4,7 @@
 #include <RE/Skyrim.h>
 #include <SKSE/SKSE.h>
 #include <SKSEMenuFramework.h>
+#include "Menu.h"
 #include <Windows.h>
 
 #include <algorithm>
@@ -296,15 +297,15 @@ void AttackCancel::RenderSettings()
     ui::Text("Attack Cancel");
     ui::Separator();
     bool changed = false;
-    changed |= ui::Checkbox("Enable Attack Cancel", &config.enabled);
-    changed |= ui::Checkbox("End Cancel Window at Weapon Swing", &config.useWeaponSwingWindow);
+    changed |= FHBMenu::Checkbox("Enable Attack Cancel", &config.enabled, "Enable feinting power attacks with the dedicated Attack Cancel binding.");
+    changed |= FHBMenu::Checkbox("End Cancel Window at Weapon Swing", &config.useWeaponSwingWindow, "End the feint window at weaponSwing or weaponLeftSwing instead of using a fixed time limit.");
     if (config.useWeaponSwingWindow) {
         ui::Text("Cancel until weaponSwing or weaponLeftSwing fires.");
     } else {
-        changed |= ui::SliderInt("Cancel Window (ms)", &config.windowMs, 0, 1000);
+        changed |= FHBMenu::SliderInt("Cancel Window (ms)", &config.windowMs, 0, 1000, "Maximum time after power attack startup during which a feint is allowed in timed mode. 0 disables timed cancellation.");
         ui::Text("Timed mode: 0 ms disables cancellation.");
     }
-    changed |= ui::SliderFloat("Cancel Stamina Cost", &config.staminaCost, 0.0f, 100.0f, "%.1f");
+    changed |= FHBMenu::SliderFloat("Cancel Stamina Cost", &config.staminaCost, 0.0f, 100.0f, "Stamina consumed per successful power attack cancel. 0 makes cancellation free.");
     ui::Text("Press your assigned Attack Cancel key during a power attack.");
     ui::Text("0 stamina makes cancellation free in either mode.");
 

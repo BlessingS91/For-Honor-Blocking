@@ -3,8 +3,8 @@
 #include <RE/Skyrim.h>
 
 #include <cstdint>
+#include <optional>
 
-#include "Events.h"
 #include "Settings.h"
 #include "logger.h"
 
@@ -20,18 +20,11 @@ namespace Unblockables {
             return false;
         }
 
-        std::int32_t allBlock = 0;
-        defender->GetGraphVariableInt("AllBlockFHB", allBlock);
-        const bool blocking = defender->IsBlocking() || allBlock == 1;
-        const int reaction = blocking ? 1 : 2;
-
-        // 1 = shield slide, 2 = stumbling knockdown.
-        // The existing Events.cpp timer clears this short-lived graph signal after 200 ms.
-        FHB::Events::ActivateUnblockableReaction(defender, reaction);
-
+        // Blocking.cpp selects the actual stagger reaction, including the
+        // block-slide cooldown fallback. The animation annotation casts the spell.
+        // Do not activate the legacy UnblockableReactionFHB signal or its timer.
         if (Settings::debugLogging) {
-            logger::info("[UNBLOCKABLE] Attacker={} | Defender={} | Blocking={} | Reaction={}",
-                         attacker->GetName(), defender->GetName(), blocking, reaction);
+            logger::info("[UNBLOCKABLE] Attacker={} | Defender={}", attacker->GetName(), defender->GetName());
         }
         return true;
     }

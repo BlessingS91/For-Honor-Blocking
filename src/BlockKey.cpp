@@ -18,6 +18,7 @@
 #include "SKSE/InputMap.h"
 
 #include "SKSEMenuFramework.h"
+#include "Menu.h"
 
 #include "TDMLockBridge.h"
 
@@ -986,7 +987,7 @@ namespace {
     void RenderBlockingBindings() {
         PollCaptureResult();
         bool enabled = g_pendingPluginEnabled;
-        if (ImGuiMCP::Checkbox("Enable Blocking Inputs", &enabled)) {
+        if (FHBMenu::Checkbox("Enable Blocking Inputs", &enabled, "Enable the dedicated blocking input handling.")) {
             g_pendingPluginEnabled = enabled;
             g_hasUnsavedEnabledChange = (enabled != g_pluginEnabled.load());
         }
@@ -996,21 +997,26 @@ namespace {
         ImGuiMCP::Text("Keyboard / Mouse");
         ImGuiMCP::SameLine(170.0f);
         DrawBindButton("block_key", CaptureTarget::kBlockKey);
+        FHBMenu::Help("Choose the keyboard or mouse button used to hold guard.");
         ImGuiMCP::Text("KB Modifier");
         ImGuiMCP::SameLine(170.0f);
         DrawBindButton("block_mod", CaptureTarget::kBlockMod);
+        FHBMenu::Help("Optional keyboard modifier required for the block input.");
         ImGuiMCP::Text("Controller");
         ImGuiMCP::SameLine(170.0f);
         DrawBindButton("block_controller_key", CaptureTarget::kBlockControllerKey);
+        FHBMenu::Help("Choose the controller button used to hold guard.");
     }
 
     void DrawAttackCancelBindings() {
         ImGuiMCP::Text("Keyboard / Mouse");
         ImGuiMCP::SameLine(170.0f);
         DrawBindButton("attack_cancel_key", CaptureTarget::kAttackCancelKey);
+        FHBMenu::Help("Choose the keyboard or mouse input used to feint a power attack.");
         ImGuiMCP::Text("Controller");
         ImGuiMCP::SameLine(170.0f);
         DrawBindButton("attack_cancel_controller_key", CaptureTarget::kAttackCancelControllerKey);
+        FHBMenu::Help("Choose the controller input used to feint a power attack.");
     }
 
     bool HasPendingInputChanges() {

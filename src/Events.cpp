@@ -95,6 +95,50 @@ namespace FHB {
             return RE::BSEventNotifyControl::kContinue;
         }
         const auto& tag = a_event->tag;
+        if (actor->IsPlayerRef()) {
+            if (Settings::debugLogging &&
+                (tag == "blockStop" || tag == "BlockStop" || tag == "SBF_BlockStop" ||
+                 tag == "blockStart" || tag == "BlockStart" || tag == "blockStartOut" ||
+                 tag == "SBF_BlockStart" || tag == "StaggerStart" || tag == "staggerStart" ||
+                 tag == "SBF_StaggerStart" || tag == "blockHitStart" || tag == "blockHitStop" ||
+                 tag == "Maxsu_BlockHitWinOpen" || tag == "Maxsu_BlockHitWinClose" ||
+                 tag == "Maxsu_GuardBreakStart" || tag == "Maxsu_GuardBreakStop")) {
+                std::int32_t wantBlock = 0;
+                std::int32_t direction = 0;
+                actor->GetGraphVariableInt("iWantBlock", wantBlock);
+                actor->GetGraphVariableInt("BlockDirectionFHB", direction);
+                const auto* state = actor->AsActorState();
+                const auto readBool = [actor](const char* name) {
+                    bool value = false;
+                    return actor->GetGraphVariableBool(name, value) && value;
+                };
+                logger::info("[GUARD TRANSITION] event={} native={} graph={} hit={} want={} nativeWant={} dir={} maxsuBroken={} driven={} attackState={}",
+                             tag.c_str(), actor->IsBlocking(), readBool("IsBlocking"),
+                             readBool("IsBlockHit"), wantBlock,
+                             state && state->actorState2.wantBlocking, direction,
+                             readBool("Maxsu_IsGuardBreak"), readBool("bAnimationDriven"),
+                             state ? static_cast<int>(state->GetAttackState()) : -1);
+            }
+        }
+
+        // The animation event alone selects the spell. Both block-slide
+        // animation sets emit BlockSlideStartFHB. No graph-state checks here.
+        std::uint32_t staggerSpellID = 0;
+        if (tag == "BlockSlideStartFHB") {
+            staggerSpellID = 0x81A;
+        } else if (tag == "UnblockableKnockdownStartFHB") {
+            staggerSpellID = 0x81D;
+        } else if (tag == "ParryKnockdownStartFHB") {
+            staggerSpellID = 0x818;
+        } else if (tag == "ParryStaggerStartFHB") {
+            staggerSpellID = 0x821;
+        }
+        if (staggerSpellID != 0) {
+            logger::info("[FHB STAGGER EVENT] actor={:08X} event={} nativeSpell={:03X}",
+                         actor->GetFormID(), tag.c_str(), staggerSpellID);
+            WeaponStaggerStates::CastStaggerSpell(actor, staggerSpellID);
+            return RE::BSEventNotifyControl::kContinue;
+        }
         // Freeze the player direction only during committed attack animations.
         // Input continues tracking; only BlockDirectionFHB graph writes are frozen.
         if (actor->IsPlayerRef()) {
@@ -150,12 +194,11 @@ namespace FHB {
             const auto duration = GetScaledDuration(actor, kAllBlockBaseDurationMs, kAllBlockScalingMsPerLevel);
             ActivateWindow(actor, "AllBlockFHB", 2, duration);
             logger::info("[FHB] All-block window duration: {} ms", duration.count());
-        } else if (tag == "staggerStop" || tag == "SBF_StaggerStop") {
+        } else if (tag == "staggerStop" || tag == "StaggerStop" || tag == "SBF_StaggerStop") {
             actor->SetGraphVariableInt("StaggerDirectionFHB", 0);
             // Do not clear this on staggerStart: OAR must read the reaction
             // when the stagger animation is selected. Clear only on exit.
             actor->SetGraphVariableInt("StaggerReactionFHB", 0);
-            WeaponStaggerStates::ResetFollowup(actor);
         } else if (tag == "MCO_WinOpen" || tag == "MCO_WinClose" || tag == "MCO_PowerWinOpen" ||
                    tag == "MCO_PowerWinClose" || tag == "MCO_Recovery" || tag == "StaggerStart" ||
                    tag == "BlockStart" || tag == "recoilStart" || tag == "attackStop" || tag == "SBF_ReadyStart" ||

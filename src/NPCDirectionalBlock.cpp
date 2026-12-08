@@ -16,7 +16,6 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-
 #include "DirectionalHandler.h"
 
 namespace NPCDirectionalBlock {
@@ -25,9 +24,7 @@ namespace NPCDirectionalBlock {
         constexpr char kConfigPath[] = "Data/SKSE/Plugins/ForHonorBlocking.ini";
         constexpr char kSection[] = "NPCDirectionalBlock";
         constexpr std::array<float, 4> kDefaultColor{0.35f, 0.75f, 1.0f, 1.0f};
-
         using Clock = std::chrono::steady_clock;
-
         // Event-driven guard adjustment. No periodic random rolls.
         // PreHitFrame occurs late in some animations; these are reactive, not predictive, changes.
         constexpr float kPlayerSwingReactionChance = 0.45f;
@@ -35,15 +32,13 @@ namespace NPCDirectionalBlock {
         constexpr float kPlayerSwingReactionRange = 450.0f;  // Skyrim world units.
         constexpr auto kSwingReactionMinDelay = std::chrono::milliseconds(70);
         constexpr auto kSwingReactionMaxDelay = std::chrono::milliseconds(220);
-        // A single minimum interval applies to ALL guard changes: initial guard,
-        // delayed preHitFrame, footstep, and skill-based weaponSwing reactions.
+        // Cooldown applies only to random preHitFrame and footstep changes.
+        // Skill-based weaponSwing reactions can correct the guard immediately.
         constexpr auto kGuardSwitchCooldown = std::chrono::milliseconds(650);
-
         // Chance to correctly read a player weaponSwing, scaled by the NPC's
-        // Block actor value (clamped to 0..100). 10% at 0, 75% at 100.
-        constexpr float kWeaponSwingChanceAtBlock0 = 0.10f;
-        constexpr float kWeaponSwingChanceAtBlock100 = 0.75f;
-
+        // Block actor value (clamped to 0..100). 25% at 0, 90% at 100.
+        constexpr float kWeaponSwingChanceAtBlock0 = 0.25f;
+        constexpr float kWeaponSwingChanceAtBlock100 = 0.90f;
         struct GuardState {
             std::int32_t direction = 0;
             bool observedBlocking = false;
@@ -52,17 +47,15 @@ namespace NPCDirectionalBlock {
             Clock::time_point reactionDue{};
             Clock::time_point lastDirectionChange{};
         };
-
         std::mutex g_mutex;
         std::unordered_map<RE::FormID, GuardState> g_guards;
-        // After a block-end event, don't reassign based on an IsBlocking state
-        // that hasn't cleared yet. The next explicit start event overrides this.
+        // Suppress only the first update after an explicit block-end event.
+        // If blocking remains active, the following update must restore the guard.
+        // Never wait indefinitely for IsBlocking to clear after a stagger.
         std::unordered_set<RE::FormID> g_endPendingNeutral;
-
         bool CanSwitchGuard(const GuardState& guard, Clock::time_point now) {
             return now - guard.lastDirectionChange >= kGuardSwitchCooldown;
         }
-
         // Use the same directional comparison that actual NPC blocking uses,
         // rather than assuming that player and NPC left/right are identically oriented.
         std::int32_t FindMatchingGuardDirection(std::int32_t attackDirection) {
@@ -74,7 +67,6 @@ namespace NPCDirectionalBlock {
             }
             return 0;
         }
-
         float WeaponSwingReactionChance(RE::Actor* npc) {
             if (!npc) return kWeaponSwingChanceAtBlock0;
             const auto* values = npc->AsActorValueOwner();
@@ -83,27 +75,22 @@ namespace NPCDirectionalBlock {
             return kWeaponSwingChanceAtBlock0 +
                    (kWeaponSwingChanceAtBlock100 - kWeaponSwingChanceAtBlock0) * (blockSkill / 100.0f);
         }
-
         std::mt19937& RandomEngine() {
             static thread_local std::mt19937 engine{std::random_device{}()};
             return engine;
         }
-
         std::int32_t PickDirection() {
             return std::uniform_int_distribution<std::int32_t>(1, 3)(RandomEngine());
         }
-
         // Always select a different direction when a guard-change roll succeeds.
         std::int32_t PickDifferentDirection(std::int32_t previous) {
             if (previous < 1 || previous > 3) return PickDirection();
             const auto offset = std::uniform_int_distribution<int>(1, 2)(RandomEngine());
             return ((previous - 1 + offset) % 3) + 1;
         }
-
         bool RollChance(float chance) {
             return std::bernoulli_distribution(chance)(RandomEngine());
         }
-
         std::array<float, 4> ReadBlockingColor() {
             char buffer[128]{};
             GetPrivateProfileStringA(kSection, "BlockingColor", "", buffer, sizeof(buffer), kConfigPath);
@@ -122,19 +109,17 @@ namespace NPCDirectionalBlock {
 
     void OnBlockStart(RE::Actor* actor) {
         if (!actor || actor->IsPlayerRef() || !actor->Is3DLoaded()) return;
-
         std::int32_t chosen = 0;
         {
             std::scoped_lock lock(g_mutex);
             const auto id = actor->GetFormID();
             g_endPendingNeutral.erase(id);
             const auto [it, inserted] = g_guards.try_emplace(id, GuardState{});
-            if (!inserted) return;  // One direction for the entire block.
+            if (!inserted) return;  // Keep the existing guard on duplicate start events.
             chosen = it->second.direction = PickDirection();
             it->second.actor = actor->GetHandle();
             it->second.lastDirectionChange = Clock::now();
         }
-
         const bool wrote = actor->SetGraphVariableInt(kDirectionVariable, chosen);
         if (!wrote) {
             SKSE::log::warn(
@@ -147,7 +132,6 @@ namespace NPCDirectionalBlock {
 
     void OnPlayerPreHitFrame(RE::Actor* player) {
         if (!player || !player->IsPlayerRef() || player->IsDead()) return;
-
         // Snapshot handles rather than using live Actor pointers after releasing the lock.
         // Only NPCs currently holding a guard participate in the reaction roll.
         std::vector<RE::ActorHandle> blockingActors;
@@ -158,21 +142,18 @@ namespace NPCDirectionalBlock {
                 blockingActors.push_back(entry.second.actor);
             }
         }
-
         const auto now = Clock::now();
         for (const auto& handle : blockingActors) {
             auto ptr = handle.get();
             auto* npc = ptr.get();
             if (!npc || !npc->Is3DLoaded() || npc->IsDead() || npc->IsDisabled() || !npc->IsInCombat()) continue;
             if (npc->GetPosition().GetDistance(player->GetPosition()) > kPlayerSwingReactionRange) continue;
-
             std::scoped_lock lock(g_mutex);
             auto it = g_guards.find(npc->GetFormID());
             if (it == g_guards.end()) continue;
             auto& guard = it->second;
             if (guard.reactionPending || !CanSwitchGuard(guard, now)) continue;
             if (!RollChance(kPlayerSwingReactionChance)) continue;
-
             // Schedule only. The already existing NPCDirectionalBlock::Update will
             // apply this change on the game update after the deadline is reached.
             const auto minMs = static_cast<int>(kSwingReactionMinDelay.count());
@@ -186,21 +167,18 @@ namespace NPCDirectionalBlock {
 
     void OnPlayerWeaponSwing(RE::Actor* player) {
         if (!player || !player->IsPlayerRef() || player->IsDead()) return;
-
         // This event handler is called AFTER AttackPosition resolves the swing.
         // Read its graph direction, not the hand position or a separate classifier.
         std::int32_t attackDirection = 0;
         if (!player->GetGraphVariableInt("AttackDirectionFHB", attackDirection)) return;
         const std::int32_t correctGuard = FindMatchingGuardDirection(attackDirection);
         if (correctGuard == 0) return;
-
         // Parry animations can share weaponSwing annotations with regular attacks.
         std::int32_t parryActive = 0;
         std::int32_t parryWindow = 0;
         player->GetGraphVariableInt("ParryActiveFHB", parryActive);
         player->GetGraphVariableInt("ParryWindowFHB", parryWindow);
         if (parryActive == 1 || parryWindow == 1) return;
-
         std::vector<RE::ActorHandle> blockingActors;
         {
             std::scoped_lock lock(g_mutex);
@@ -209,14 +187,12 @@ namespace NPCDirectionalBlock {
                 blockingActors.push_back(entry.second.actor);
             }
         }
-
         const auto now = Clock::now();
         for (const auto& handle : blockingActors) {
             auto ptr = handle.get();
             auto* npc = ptr.get();
             if (!npc || !npc->Is3DLoaded() || npc->IsDead() || npc->IsDisabled() || !npc->IsInCombat()) continue;
             if (npc->GetPosition().GetDistance(player->GetPosition()) > kPlayerSwingReactionRange) continue;
-
             // Compute chance outside the guard mutex; only one read per swing/NPC.
             const float chance = WeaponSwingReactionChance(npc);
             bool changed = false;
@@ -225,24 +201,20 @@ namespace NPCDirectionalBlock {
                 const auto it = g_guards.find(npc->GetFormID());
                 if (it == g_guards.end()) continue;
                 auto& guard = it->second;
-
                 // If already correct, do not let an earlier queued random change
                 // immediately undo that correct guard.
                 if (guard.direction == correctGuard) {
                     guard.reactionPending = false;
                     continue;
                 }
-                // A pending preHitFrame change is NOT an actual switch yet.
-                // The universal cooldown governs actual changes; a successful
-                // reaction supersedes and cancels the old pending random change.
-                if (!CanSwitchGuard(guard, now) || !RollChance(chance)) continue;
-
+                // Correct defensive reactions bypass the random guard-switch cooldown.
+                // A successful reaction supersedes any pending random change.
+                if (!RollChance(chance)) continue;
                 guard.direction = correctGuard;
                 guard.lastDirectionChange = now;
                 guard.reactionPending = false;
                 changed = true;
             }
-
             if (changed) {
                 const bool wrote = npc->SetGraphVariableInt(kDirectionVariable, correctGuard);
                 SKSE::log::debug(
@@ -254,7 +226,6 @@ namespace NPCDirectionalBlock {
 
     void OnFootstep(RE::Actor* actor) {
         if (!actor || actor->IsPlayerRef() || !actor->Is3DLoaded() || !actor->IsInCombat() || actor->IsDead()) return;
-
         std::int32_t newDirection = 0;
         {
             std::scoped_lock lock(g_mutex);
@@ -264,11 +235,9 @@ namespace NPCDirectionalBlock {
             const auto now = Clock::now();
             if (guard.reactionPending || !CanSwitchGuard(guard, now)) return;
             if (!RollChance(kFootstepChangeChance)) return;
-
             newDirection = guard.direction = PickDifferentDirection(guard.direction);
             guard.lastDirectionChange = now;
         }
-
         actor->SetGraphVariableInt(kDirectionVariable, newDirection);
         SKSE::log::debug("[NPC Guard] footstep change actor={:08X} direction={}", actor->GetFormID(), newDirection);
     }
@@ -295,20 +264,28 @@ namespace NPCDirectionalBlock {
             OnBlockEnd(actor);
             return;
         }
-
         bool graphBlocking = false;
         actor->GetGraphVariableBool("IsBlocking", graphBlocking);
         const bool isBlocking = actor->IsBlocking() || graphBlocking;
         bool shouldAssign = false;
         bool shouldEnd = false;
+        std::int32_t cachedDirection = 0;
         {
             std::scoped_lock lock(g_mutex);
             const auto id = actor->GetFormID();
             if (isBlocking) {
                 if (const auto it = g_guards.find(id); it != g_guards.end()) {
                     it->second.observedBlocking = true;
+                    cachedDirection = it->second.direction;
+                    shouldAssign = cachedDirection < 1 || cachedDirection > 3;
+                    if (shouldAssign) {
+                        g_guards.erase(it);
+                        g_endPendingNeutral.erase(id);
+                    }
                 } else {
-                    shouldAssign = !g_endPendingNeutral.contains(id);
+                    // Consume the transition marker once instead of waiting for a
+                    // false IsBlocking state that may never arrive after a hit.
+                    shouldAssign = g_endPendingNeutral.erase(id) == 0;
                 }
             } else {
                 g_endPendingNeutral.erase(id);
@@ -319,12 +296,30 @@ namespace NPCDirectionalBlock {
                 }
             }
         }
-        if (shouldAssign) OnBlockStart(actor);
+        if (shouldAssign) {
+            OnBlockStart(actor);
+            // This assignment was triggered by an already active blocking state.
+            std::scoped_lock lock(g_mutex);
+            if (const auto it = g_guards.find(actor->GetFormID()); it != g_guards.end()) {
+                it->second.observedBlocking = true;
+                cachedDirection = it->second.direction;
+            }
+        }
         if (shouldEnd) {
             OnBlockEnd(actor);
             return;
         }
-
+        // A hit or animation transition may clear the graph variable without
+        // ending the cached guard. Restore it without rolling a new direction.
+        if (isBlocking && cachedDirection >= 1 && cachedDirection <= 3) {
+            std::int32_t graphDirection = 0;
+            if (actor->GetGraphVariableInt(kDirectionVariable, graphDirection) &&
+                (graphDirection < 1 || graphDirection > 3) &&
+                actor->SetGraphVariableInt(kDirectionVariable, cachedDirection)) {
+                SKSE::log::debug("[NPC Guard] restored graph actor={:08X} direction={}",
+                                 actor->GetFormID(), cachedDirection);
+            }
+        }
         // An existing update already checks guard lifecycle. Only a pending
         // PreHitFrame reaction needs a time comparison; randomness stays event-driven.
         if (!isBlocking) return;
@@ -337,7 +332,7 @@ namespace NPCDirectionalBlock {
                 auto& guard = it->second;
                 guard.reactionPending = false;
                 // Another event may have changed this guard since it was queued.
-                // The pending roll must never violate the common cooldown.
+                // The pending random roll must still respect the random-switch cooldown.
                 if (CanSwitchGuard(guard, now)) {
                     guard.lastDirectionChange = now;
                     delayedDirection = guard.direction = PickDifferentDirection(guard.direction);

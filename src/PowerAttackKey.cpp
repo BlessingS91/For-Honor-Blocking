@@ -13,6 +13,7 @@
 #include "RE/T/TESHitEvent.h"
 #include "SKSE/InputMap.h"
 #include "SKSEMenuFramework.h"
+#include "Menu.h"
 #include "Unblockables.h"
 using namespace RE;
 using namespace SKSE;
@@ -112,7 +113,7 @@ namespace {
     // Any incoming hit/reaction invalidates action requests created before it.
     // This also covers queued power attacks that did not begin from blocking.
     std::atomic<std::uint64_t> g_attackCancelGeneration{0};
-    // Light from guard: 0 idle, 1 backward-normal waiting for block exit,
+    // Light from guard: 0 idle, 1 normal waiting for block exit,
     // 2 normal action queued, 3 action submitted / awaiting start.
     // Parry light inputs use the immediate path; power attack handling is unchanged.
     // BlockKey already calls IsBlockExitPending() before restoring guard.
@@ -156,14 +157,53 @@ namespace {
         return player->IsBlocking() || (player->GetGraphVariableBool("IsBlocking", graphBlocking) && graphBlocking);
     }
 
-    // CameraDirectionFHB determines the light attack behavior from guard.
-    // 0 = normal MCO light attack, waits for block exit.
-    // Any other value (or an unreadable variable) = immediate parry attack.
-    bool IsNormalAttackDirection(PlayerCharacter* player) {
+    // Greatswords and two-handed axes/maces share the same parry attack-state
+    // window (draw, swing, hit). Other weapon sets retain IsAttacking.
+    bool MatchesParryAttackState(RE::Actor* target, RE::WEAPON_TYPE weaponType) {
+        if (!target) return false;
+
+        if (weaponType == RE::WEAPON_TYPE::kTwoHandSword ||
+            weaponType == RE::WEAPON_TYPE::kTwoHandAxe) {
+            const auto* state = target->AsActorState();
+            if (!state) return false;
+            const auto attackState = state->GetAttackState();
+            return attackState == RE::ATTACK_STATE_ENUM::kDraw ||
+                   attackState == RE::ATTACK_STATE_ENUM::kSwing ||
+                   attackState == RE::ATTACK_STATE_ENUM::kHit;
+        }
+
+        return target->IsAttacking();
+    }
+
+    // Evaluate on light-attack button-down, before requesting blockStop.
+    bool HasAttackingParryTarget(PlayerCharacter* player) {
         if (!player) return false;
 
-        std::int32_t direction = 0;
-        return player->GetGraphVariableInt("BlockDirectionFHB", direction) && direction == 0;
+        const auto* equipped = player->GetEquippedObject(false);
+        const auto* weapon = equipped ? equipped->As<RE::TESObjectWEAP>() : nullptr;
+        const auto weaponType = weapon ? weapon->GetWeaponType() : RE::WEAPON_TYPE::kHandToHandMelee;
+
+        const auto& runtime = player->GetActorRuntimeData();
+        if (const auto target = runtime.currentCombatTarget.get()) {
+            if (MatchesParryAttackState(target.get(), weaponType)) return true;
+        }
+
+        // OAR uses the highest-priority active headtrack slot, not every slot.
+        const auto* process = runtime.currentProcess;
+        const auto* high = process ? process->high : nullptr;
+        if (high) {
+            using HeadTrackType = RE::HighProcessData::HEAD_TRACK_TYPE;
+            for (int i = static_cast<int>(HeadTrackType::kTotal) - 1;
+                 i >= static_cast<int>(HeadTrackType::kDefault); --i) {
+                if (high->headTrackTarget[i] && high->headTracked[i]) {
+                    const auto target = high->headTrackTarget[i].get();
+                    auto* actor = target ? target->As<RE::Actor>() : nullptr;
+                    return MatchesParryAttackState(actor, weaponType);
+                }
+            }
+        }
+
+        return false;
     }
 
     void ResetFromBlockAttack(PlayerCharacter* player, const char* /*reason*/) {
@@ -540,7 +580,7 @@ namespace {
         player->NotifyAnimationGraph("blockStop");
     }
 
-    // Non-backward light attacks from guard are parry-first inputs. Request blockStop and
+    // Qualifying light attacks from guard are parry-first inputs. Request blockStop and
     // submit the ordinary light BGSAction in the SAME input callback. Unlike
     // power attacks, never wait for the native/graph IsBlocking flags to clear.
     // Existing MCO animations still handle later combo inputs as usual.
@@ -601,8 +641,7 @@ namespace {
         return true;
     }
 
-    // Backward (5) is the only normal MCO attack from guard. Unlike the
-    // immediate parry, it waits for a completed graph/native block exit.
+    // Normal MCO light attacks wait for a completed graph/native block exit.
     bool BeginNormalLightAttackFromBlock(PlayerCharacter* player, BGSAction* lightAction) {
         if (!player || !lightAction || !g_task || !g_pluginEnabled.load() || !IsGameplayInputAllowed() ||
             !IsPlayerInValidCombatState(player) || g_blockAttackPhase.load(std::memory_order_acquire) != 0) {
@@ -627,7 +666,7 @@ namespace {
                 ClearBlockingState(player);
             }
         });
-        SKSE::log::debug("[SPA LIGHT] Direction 5: queued normal MCO attack after block exit");
+        SKSE::log::debug("[SPA LIGHT] Queued normal MCO attack after block exit");
         return true;
     }
 
@@ -971,12 +1010,11 @@ namespace {
 
                     if (IsActuallyBlocking(player)) {
                         BGSAction* action = isRightAttack ? g_rightAttackAction : g_leftAttackAction;
-                        // Snapshot CameraDirectionFHB on button-down, not on a later frame.
-                        // 0 = normal light attack with MCO-compatible block exit.
-                        // Everything else = immediate parry attack.
-                        const bool normalAttack = IsNormalAttackDirection(player);
-                        const bool accepted = normalAttack ? BeginNormalLightAttackFromBlock(player, action)
-                                                           : BeginLightAttackFromBlock(player, action);
+                        // Only parry attempts use the immediate light dispatch.
+                        // Regular lights wait until guard exit, as before.
+                        const bool parry = HasAttackingParryTarget(player);
+                        const bool accepted = parry ? BeginLightAttackFromBlock(player, action)
+                                                    : BeginNormalLightAttackFromBlock(player, action);
                         if (accepted) {
                             g_suppressedLightAttackSide.store(side, std::memory_order_release);
                             return;
@@ -1203,29 +1241,32 @@ namespace {
         PollCaptureResult();
         ImGuiMCP::Text("Power Attack");
         DrawBindRow("Keyboard / Mouse", "right_key", CaptureTarget::kRightKey);
+        FHBMenu::Help("Choose the keyboard or mouse button for power attacks.");
         DrawBindRow("Controller", "right_gamepad_key", CaptureTarget::kRightGamepadKey);
+        FHBMenu::Help("Choose the controller button for power attacks.");
         DrawBindRow("KB Modifier", "right_mod", CaptureTarget::kRightMod);
+        FHBMenu::Help("Optional keyboard modifier for the power attack input.");
         ImGuiMCP::Separator();
 
         bool mco = g_pendingMcoMode;
-        if (ImGuiMCP::Checkbox("MCO Compatibility", &mco)) {
+        if (FHBMenu::Checkbox("MCO Compatibility", &mco, "Toggle the existing MCO compatibility setting for the power attack input.")) {
             g_pendingMcoMode = mco;
             g_hasUnsavedMcoChange = (mco != g_mcoMode.load());
         }
         bool noStamina = g_pendingNoStaminaPowerAttack;
-        if (ImGuiMCP::Checkbox("Disable Power Attack at 0 Stamina", &noStamina)) {
+        if (FHBMenu::Checkbox("Disable Power Attack at 0 Stamina", &noStamina, "Prevent starting power attacks at zero stamina, independently of the minimum stamina setting.")) {
             g_pendingNoStaminaPowerAttack = noStamina;
             g_hasUnsavedNoStaminaChange = (noStamina != g_noStaminaPowerAttack.load());
         }
-        if (ImGuiMCP::SliderFloat("Minimum Stamina Required", &g_pendingMinimumPowerAttackStamina,
-                                  0.0f, kMaxMinimumPowerAttackStamina, "%.0f")) {
+        if (FHBMenu::SliderFloat("Minimum Stamina Required", &g_pendingMinimumPowerAttackStamina,
+                                  0.0f, kMaxMinimumPowerAttackStamina, "Minimum stamina required to begin a power attack. 0 disables the additional threshold.")) {
             g_hasUnsavedMinimumPowerAttackStaminaChange =
                 (g_pendingMinimumPowerAttackStamina != g_minimumPowerAttackStamina.load());
         }
         ImGuiMCP::TextWrapped("Minimum stamina to start an attack; 0 removes this extra requirement.");
 
         bool enabled = g_pendingPluginEnabled;
-        if (ImGuiMCP::Checkbox("Enable Power Attack Inputs", &enabled)) {
+        if (FHBMenu::Checkbox("Enable Power Attack Inputs", &enabled, "Enable the dedicated power attack input handling.")) {
             g_pendingPluginEnabled = enabled;
             g_hasUnsavedEnabledChange = (enabled != g_pluginEnabled.load());
         }

@@ -1,23 +1,20 @@
 #include "Blocking.h"
-
 #include <SKSEMenuFramework.h>
 #include <algorithm>
 #include <cstdint>
-#include <cstring>
 #include <string>
 #include <utility>
-
 #include "DirectionalHandler.h"
 #include "Events.h"
 #include "Gameplay.h"
+#include "Menu.h"
 #include "NPCDirectionalBlock.h"
 #include "Parry.h"
 #include "PoiseAPI.h"
 #include "Settings.h"
-#include "logger.h"
 #include "Unblockables.h"
 #include "WeaponStaggerStates.h"
-
+#include "logger.h"
 namespace Blocking {
     const char* GraphDirectionName(std::int32_t value) {
         switch (value) {
@@ -39,17 +36,17 @@ namespace Blocking {
                 return false;
             }
             bool graphBlocking = false;
+            bool blockHit = false;
             defender->GetGraphVariableBool("IsBlocking", graphBlocking);
+            const bool validBlockHit = defender->GetGraphVariableBool("IsBlockHit", blockHit) && blockHit;
             const bool npcDefender = !defender->IsPlayerRef();
-            return defender->IsBlocking() || graphBlocking ||
+            return defender->IsBlocking() || graphBlocking || validBlockHit ||
                    (npcDefender && NPCDirectionalBlock::GetDirection(defender) != 0) || allBlock == 1;
         }
-
         float GetAllBlockReduction(RE::Actor* defender, bool powerAttack) {
             const auto* actorValues = defender->AsActorValueOwner();
-            const float blockSkill = actorValues
-                ? std::clamp(actorValues->GetActorValue(RE::ActorValue::kBlock), 0.0f, 100.0f)
-                : 0.0f;
+            const float blockSkill =
+                actorValues ? std::clamp(actorValues->GetActorValue(RE::ActorValue::kBlock), 0.0f, 100.0f) : 0.0f;
             float shieldArmor = 0.0f;
             if (auto* equipped = defender->GetEquippedObject(true)) {
                 if (auto* shield = equipped->As<RE::TESObjectARMO>()) {
@@ -127,34 +124,25 @@ namespace Blocking {
             if (!aggressor || !defender) {
                 return result;
             }
+            // Clear any reaction left over from a previous hit.
+            defender->SetGraphVariableInt("StaggerReactionFHB", 0);
+            aggressor->SetGraphVariableInt("StaggerReactionFHB", 0);
             // Unblockable attacks bypass ordinary guard/parry calculations.
             // Reactions are now signaled exclusively through StaggerReactionFHB.
             if (Unblockables::IsUnblockable(aggressor)) {
-                std::int32_t zoneAttack = 0;
-                const bool isZoneAttack =
-                    aggressor->GetGraphVariableInt("ZoneAttackFHB", zoneAttack) && zoneAttack == 1;
-
-                // Preserve legacy unblockable-side effects while retiring the
-                // old UnblockableReactionFHB graph variable.
-                if (!isZoneAttack) {
-                    Unblockables::OnPrecisionPreHit(aggressor, defender);
-                }
-
+                Unblockables::OnPrecisionPreHit(aggressor, defender);
                 std::int32_t allBlock = 0;
                 defender->GetGraphVariableInt("AllBlockFHB", allBlock);
-                // IsGuarding includes AllBlockFHB == 1 even if Skyrim does not
-                // report an actual block. Use the same block-slide follow-up
-                // for ordinary blocking and the all-block stagger animation.
                 const bool effectiveBlock = IsGuarding(defender, allBlock);
-
-                // Zone attacks keep their own 3xxx stagger reaction, regardless
-                // of block state; effectiveBlock only affects the follow-up.
-                const auto reaction = isZoneAttack
-                    ? WeaponStaggerStates::Reaction::ZoneAttack
-                    : (effectiveBlock ? WeaponStaggerStates::Reaction::UnblockableBlocked
-                                      : WeaponStaggerStates::Reaction::UnblockableUnblocked);
+                using WeaponStaggerStates::Reaction;
+                // Select the reaction from guard state only. Spell/OAR conditions own cooldown eligibility.
+                const auto reaction = effectiveBlock ? Reaction::UnblockableBlocked : Reaction::UnblockableUnblocked;
+                logger::info(
+                    "[FHB REACTION SELECT] target={} nativeBlocking={} allBlock={} effectiveBlock={} "
+                    "selectedReaction={}",
+                    defender->GetName(), defender->IsBlocking(), allBlock, effectiveBlock,
+                    static_cast<std::int32_t>(reaction));
                 WeaponStaggerStates::Signal(defender, aggressor, reaction, effectiveBlock);
-
                 NotifyHonorCombatReset(aggressor);
                 return result;
             }
@@ -193,47 +181,60 @@ namespace Blocking {
             std::int32_t blockDirection = 0;
             const bool gotAttackDirection = aggressor->GetGraphVariableInt("AttackDirectionFHB", attackDirection);
             const bool gotBlockDirection = npcDefender
-                ? ((blockDirection = NPCDirectionalBlock::GetDirection(defender)) != 0)
-                : defender->GetGraphVariableInt("BlockDirectionFHB", blockDirection);
+                                               ? ((blockDirection = NPCDirectionalBlock::GetDirection(defender)) != 0)
+                                               : defender->GetGraphVariableInt("BlockDirectionFHB", blockDirection);
             if (!gotAttackDirection || (!gotBlockDirection && allBlock != 1)) {
                 if (Settings::debugLogging) {
-                    logger::info(
-                        "[BLOCK] Missing graph direction: attack={} defender={}",
-                        gotAttackDirection ? std::to_string(attackDirection) : "FAILED",
-                        gotBlockDirection ? std::to_string(blockDirection) : "FAILED");
+                    logger::info("[BLOCK] Missing graph direction: attack={} defender={}",
+                                 gotAttackDirection ? std::to_string(attackDirection) : "FAILED",
+                                 gotBlockDirection ? std::to_string(blockDirection) : "FAILED");
                 }
                 return result;
             }
-            const bool successful = npcDefender
-                ? NPCDirectionalBlock::IsSuccessfulBlock(attackDirection, defender, allBlock == 1)
-                : DirectionalHandler::IsSuccessfulBlock(attackDirection, blockDirection, allBlock == 1, false);
+            const bool successful =
+                npcDefender
+                    ? NPCDirectionalBlock::IsSuccessfulBlock(attackDirection, defender, allBlock == 1)
+                    : DirectionalHandler::IsSuccessfulBlock(attackDirection, blockDirection, allBlock == 1, false);
             const bool powerAttack = aggressor->IsPowerAttacking();
             const auto* actorValueOwner = defender->AsActorValueOwner();
             const float blockSkillLevel =
                 actorValueOwner ? actorValueOwner->GetActorValue(RE::ActorValue::kBlock) : 0.0f;
             const float baseCost = GetBlockStaminaCost(aggressor);
-            const float staminaReduction = successful ? (blockSkillLevel / 100.0f) * 50.0f : 0.0f;
+            const float staminaReduction =
+                successful ? 25.0f + std::clamp(blockSkillLevel, 0.0f, 100.0f) * 0.25f : 0.0f;
             const float staminaMultiplier = 1.0f - (staminaReduction / 100.0f);
             const float attackMultiplier = powerAttack ? 2.0f : 1.0f;
             const float staminaCost = baseCost * attackMultiplier * staminaMultiplier;
-            if (staminaCost > 0.0f) {
+            const bool godMode = defender->IsPlayerRef() && RE::PlayerCharacter::IsGodMode();
+            if (staminaCost > 0.0f && !godMode) {
                 defender->AsActorValueOwner()->DamageActorValue(RE::ActorValue::kStamina, staminaCost);
             }
             if (Settings::debugLogging) {
-                logger::info("[BLOCK] {} attack={} guard={} type={} result={}",
-                             defender->GetName(), GraphDirectionName(attackDirection),
-                             GraphDirectionName(blockDirection), powerAttack ? "POWER" : "LIGHT",
-                             successful ? "SUCCESS" : "FAIL");
+                logger::info("[BLOCK] {} attack={} guard={} type={} result={}", defender->GetName(),
+                             GraphDirectionName(attackDirection), GraphDirectionName(blockDirection),
+                             powerAttack ? "POWER" : "LIGHT", successful ? "SUCCESS" : "FAIL");
             }
             NotifyHonorCombatReset(aggressor);
             if (!successful) {
+                // Only penalize an actual directional mismatch, not missing or neutral data.
+                if (allBlock != 1 && attackDirection >= 1 && attackDirection <= 3 && blockDirection >= 1 &&
+                    blockDirection <= 3) {
+                    const float bonus = std::clamp(Settings::failedBlockDamageBonus, 0.0f, 100.0f);
+                    if (bonus > 0.0f) {
+                        result.modifiers.push_back({PRECISION_API::PreHitModifier::ModifierType::Damage,
+                                                    PRECISION_API::PreHitModifier::ModifierOperation::Multiplicative,
+                                                    1.0f + bonus / 100.0f});
+                    }
+                }
                 return result;
             }
             Gameplay::ApplyBlockSpells(aggressor, defender, powerAttack);
             const float reduction = blockSkillLevel * (powerAttack ? Settings::powerAttackReductionPerLevel
                                                                    : Settings::lightAttackReductionPerLevel);
             const float fhbMultiplier = std::max(0.0f, 1.0f - (reduction / 100.0f));
-            float damageMultiplier = fhbMultiplier;
+            // Base reduction affects health damage only; existing stagger/poise scaling is unchanged.
+            const float totalReduction = std::clamp(Settings::baseBlockDamageReduction + reduction, 0.0f, 100.0f);
+            float damageMultiplier = 1.0f - totalReduction / 100.0f;
             if (allBlock == 1 && !defender->IsBlocking()) {
                 const float vanillaReduction = GetAllBlockReduction(defender, powerAttack);
                 damageMultiplier *= (1.0f - vanillaReduction);
@@ -244,20 +245,7 @@ namespace Blocking {
             result.modifiers.push_back({PRECISION_API::PreHitModifier::ModifierType::Stagger,
                                         PRECISION_API::PreHitModifier::ModifierOperation::Multiplicative,
                                         fhbMultiplier});
-            if (powerAttack) {
-                return result;
-            }
-            const char* perkID = Settings::superiorBlockPerk.empty()
-                                     ? "HBLOCK_EmpoweredBlock"
-                                     : Settings::superiorBlockPerk.c_str();
-            auto* empoweredBlockPerk = RE::TESForm::LookupByEditorID<RE::BGSPerk>(perkID);
-            const bool hasEmpoweredBlock = empoweredBlockPerk && defender->HasPerk(empoweredBlockPerk);
-            const bool useLargeStagger = !Settings::empoweredBlockRequired || hasEmpoweredBlock;
-            if (useLargeStagger) {
-                Gameplay::ApplyLargeStagger(aggressor, defender);
-            } else {
-                Gameplay::ApplyNormalStagger(aggressor, defender);
-            }
+            // Successful blocks do not force attacker recoil or interrupt combos.
             return result;
         }
     }
@@ -279,15 +267,14 @@ namespace Blocking {
         std::int32_t attackDirection = 0;
         std::int32_t blockDirection = 0;
         const bool gotAttackDirection = attacker->GetGraphVariableInt("AttackDirectionFHB", attackDirection);
-        const bool gotBlockDirection = npcDefender
-            ? ((blockDirection = NPCDirectionalBlock::GetDirection(target)) != 0)
-            : target->GetGraphVariableInt("BlockDirectionFHB", blockDirection);
+        const bool gotBlockDirection = npcDefender ? ((blockDirection = NPCDirectionalBlock::GetDirection(target)) != 0)
+                                                   : target->GetGraphVariableInt("BlockDirectionFHB", blockDirection);
         if (!gotAttackDirection || (!gotBlockDirection && allBlock != 1)) {
             return damage;
         }
-        const bool successful = npcDefender
-            ? NPCDirectionalBlock::IsSuccessfulBlock(attackDirection, target, allBlock == 1)
-            : DirectionalHandler::IsSuccessfulBlock(attackDirection, blockDirection, allBlock == 1, false);
+        const bool successful =
+            npcDefender ? NPCDirectionalBlock::IsSuccessfulBlock(attackDirection, target, allBlock == 1)
+                        : DirectionalHandler::IsSuccessfulBlock(attackDirection, blockDirection, allBlock == 1, false);
         if (!successful) {
             return damage;
         }
@@ -332,67 +319,104 @@ namespace Blocking {
         namespace ui = ImGuiMCP;
         ui::Text("For Honor Blocking");
         ui::Separator();
+        ui::Text("Directional Attacks");
+        if (FHBMenu::Checkbox("Enable Directional Attacks", &Settings::directionalAttacksEnabled,
+                              "Toggle the existing directional attack setting.")) {
+            Settings::Save();
+        }
+        ui::Separator();
+        ui::Text("Directional Block Damage");
+        ui::TextWrapped("Base reduction is added to Block skill scaling. Failed directional guards take bonus damage.");
+        const float previousBaseReduction = Settings::baseBlockDamageReduction;
+        FHBMenu::SliderFloat("Base Block Damage Reduction (%)", &Settings::baseBlockDamageReduction, 0.0f, 100.0f,
+                             "Extra health damage reduction on a successful directional block, added to Block skill "
+                             "scaling and capped at 100%.");
+        if (Settings::baseBlockDamageReduction != previousBaseReduction) {
+            Settings::Save();
+        }
+        const float previousFailedBonus = Settings::failedBlockDamageBonus;
+        FHBMenu::SliderFloat("Failed Block Damage Bonus (%)", &Settings::failedBlockDamageBonus, 0.0f, 100.0f,
+                             "Extra health damage when an active guard is in the wrong direction. Missing or neutral "
+                             "directional data is not penalized.");
+        if (Settings::failedBlockDamageBonus != previousFailedBonus) {
+            Settings::Save();
+        }
+        ui::Separator();
         ui::Text("Damage Reduction from Block Skill");
         ui::Text("Controls how much damage is reduced based on the defender's Block skill.");
         const float previousLightReduction = Settings::lightAttackReductionPerLevel;
-        ui::SliderFloat("Light Attack Reduction per Block level", &Settings::lightAttackReductionPerLevel, 0.0f, 1.0f,
-                        "%.2f");
+        FHBMenu::SliderFloat("Light Attack Reduction per Block level", &Settings::lightAttackReductionPerLevel, 0.0f,
+                             1.0f,
+                             "Additional reduction per point of Block skill against light attacks. 0.5 gives 50% at "
+                             "skill 100 before other modifiers.");
         if (Settings::lightAttackReductionPerLevel != previousLightReduction) {
             Settings::Save();
         }
         const float previousPowerReduction = Settings::powerAttackReductionPerLevel;
-        ui::SliderFloat("Power Attack Reduction Block level.", &Settings::powerAttackReductionPerLevel, 0.0f, 1.0f,
-                        "%.2f");
+        FHBMenu::SliderFloat("Power Attack Reduction Block level.", &Settings::powerAttackReductionPerLevel, 0.0f, 1.0f,
+                             "Additional reduction per point of Block skill against power attacks. 0.5 gives 50% at "
+                             "skill 100 before other modifiers.");
         if (Settings::powerAttackReductionPerLevel != previousPowerReduction) {
+            Settings::Save();
+        }
+        ui::Separator();
+        ui::Text("Block Time Slow");
+        ui::TextWrapped(
+            "Magnitude: 0 uses the spell default. Lower positive values slow time more; 1 is normal speed for a "
+            "standard Slow Time effect.");
+        const float previousLightSlow = Settings::lightBlockTimeSlowMagnitude;
+        FHBMenu::SliderFloat("Light Block - Time Slow Magnitude", &Settings::lightBlockTimeSlowMagnitude, 0.0f, 1.0f,
+                             "Slow time magnitude on a successful light block. 0 uses the spell default; smaller "
+                             "positive values slow time more; 1 is normal speed.");
+        if (Settings::lightBlockTimeSlowMagnitude != previousLightSlow) {
+            Settings::Save();
+        }
+        const float previousHeavySlow = Settings::heavyBlockTimeSlowMagnitude;
+        FHBMenu::SliderFloat("Heavy Block - Time Slow Magnitude", &Settings::heavyBlockTimeSlowMagnitude, 0.0f, 1.0f,
+                             "Slow time magnitude on a successful heavy block. 0 uses the spell default; smaller "
+                             "positive values slow time more; 1 is normal speed.");
+        if (Settings::heavyBlockTimeSlowMagnitude != previousHeavySlow) {
             Settings::Save();
         }
         ui::Separator();
         ui::Text("Block Stagger");
         ui::Text("Controls the stagger magnitude applied to the attacker and defender.");
         const float previousLightAttackerStagger = Settings::lightAttackerStagger;
-        ui::SliderFloat("Light Block - Attacker Stagger", &Settings::lightAttackerStagger, 0.0f, 100.0f, "%.1f");
+        FHBMenu::SliderFloat("Light Block - Attacker Stagger", &Settings::lightAttackerStagger, 0.0f, 100.0f,
+                             "Attacker stagger magnitude for the light block spell, if the spell uses that effect.");
         if (Settings::lightAttackerStagger != previousLightAttackerStagger) {
             Settings::Save();
         }
         const float previousLightDefenderStagger = Settings::lightDefenderStagger;
-        ui::SliderFloat("Light Block - Defender Stagger", &Settings::lightDefenderStagger, 0.0f, 100.0f, "%.1f");
+        FHBMenu::SliderFloat("Light Block - Defender Stagger", &Settings::lightDefenderStagger, 0.0f, 100.0f,
+                             "Defender stagger magnitude for the light block spell, if the spell uses that effect.");
         if (Settings::lightDefenderStagger != previousLightDefenderStagger) {
             Settings::Save();
         }
         const float previousPowerAttackerStagger = Settings::powerAttackerStagger;
-        ui::SliderFloat("Power Block - Attacker Stagger", &Settings::powerAttackerStagger, 0.0f, 100.0f, "%.1f");
+        FHBMenu::SliderFloat("Power Block - Attacker Stagger", &Settings::powerAttackerStagger, 0.0f, 100.0f,
+                             "Attacker stagger magnitude for the power block spell, if the spell uses that effect.");
         if (Settings::powerAttackerStagger != previousPowerAttackerStagger) {
             Settings::Save();
         }
         const float previousPowerDefenderStagger = Settings::powerDefenderStagger;
-        ui::SliderFloat("Power Block - Defender Stagger", &Settings::powerDefenderStagger, 0.0f, 100.0f, "%.1f");
+        FHBMenu::SliderFloat("Power Block - Defender Stagger", &Settings::powerDefenderStagger, 0.0f, 100.0f,
+                             "Defender stagger magnitude for the power block spell, if the spell uses that effect.");
         if (Settings::powerDefenderStagger != previousPowerDefenderStagger) {
-            Settings::Save();
-        }
-        ui::Separator();
-        ui::Text("Superior Block Perk");
-        ui::Text("Defenders with this perk perform a large recoil instead of a normal recoil.");
-        const bool previousEmpoweredBlockRequired = Settings::empoweredBlockRequired;
-        ui::Checkbox("Require Empowered Block Perk", &Settings::empoweredBlockRequired);
-        if (Settings::empoweredBlockRequired != previousEmpoweredBlockRequired) {
-            Settings::Save();
-        }
-        char superiorBlockPerk[256]{};
-        std::strncpy(superiorBlockPerk, Settings::superiorBlockPerk.c_str(), sizeof(superiorBlockPerk) - 1);
-        if (ui::InputText("Perk Editor ID", superiorBlockPerk, sizeof(superiorBlockPerk))) {
-            Settings::superiorBlockPerk = superiorBlockPerk;
             Settings::Save();
         }
         ui::Separator();
         ui::Text("Block Stamina Consumption");
         ui::Text("Controls stamina consumed when blocking an incoming attack.");
-#define STAMINA_SLIDER(label, setting)                            \
-    do {                                                          \
-        const float previous = Settings::setting;                 \
-        ui::SliderFloat(label, &Settings::setting, 0.0f, 100.0f, "%.1f"); \
-        if (Settings::setting != previous) {                      \
-            Settings::Save();                                     \
-        }                                                         \
+#define STAMINA_SLIDER(label, setting)                                                                                 \
+    do {                                                                                                               \
+        const float previous = Settings::setting;                                                                      \
+        FHBMenu::SliderFloat(                                                                                          \
+            label, &Settings::setting, 0.0f, 100.0f,                                                                   \
+            "Base stamina cost for blocking an attack of this weapon type, before attack and Block skill modifiers."); \
+        if (Settings::setting != previous) {                                                                           \
+            Settings::Save();                                                                                          \
+        }                                                                                                              \
     } while (false)
         STAMINA_SLIDER("One-Handed Sword", staminaOneHandSword);
         STAMINA_SLIDER("Dagger", staminaDagger);
@@ -406,21 +430,5 @@ namespace Blocking {
         STAMINA_SLIDER("Unarmed", staminaUnarmed);
         STAMINA_SLIDER("Other", staminaOther);
 #undef STAMINA_SLIDER
-        ui::Separator();
-        ui::Text("Debug");
-        const bool previousDebugLogging = Settings::debugLogging;
-        ui::Checkbox("Debug Logging", &Settings::debugLogging);
-        if (Settings::debugLogging != previousDebugLogging) {
-            Settings::Save();
-        }
-        ui::Separator();
-        if (ui::Button("Save Settings")) {
-            Settings::Save();
-        }
-        ui::SameLine();
-        if (ui::Button("Reset to Defaults")) {
-            Settings::ResetToDefaults();
-            Settings::Save();
-        }
     }
 }

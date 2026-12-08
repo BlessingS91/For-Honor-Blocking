@@ -76,6 +76,8 @@ type NpcUiConfig = {
 
   blockingColor: Color;
 
+  blockingOutlineColor: Color;
+
   unblockableColor: Color;
 
   inactiveColor: Color;
@@ -129,6 +131,8 @@ type UiConfig = {
   activeColor: Color;
 
   attackColor: Color;
+
+  blockingOutlineColor: Color;
 
   unblockableColor: Color;
 
@@ -186,6 +190,8 @@ const defaultNpcConfig = (): NpcUiConfig => ({
 
   blockingColor: [0.35, 0.75, 1.0, 1.0],
 
+  blockingOutlineColor: [0.35, 0.75, 1.0, 1.0],
+
   unblockableColor: [1.0, 0.2, 0.1, 1],
 
   inactiveColor: [0.08, 0.09, 0.1, 0.72],
@@ -240,6 +246,8 @@ const defaultConfig = (): UiConfig => ({
 
   attackColor: [0.95, 0.72, 0.22, 1],
 
+  blockingOutlineColor: [0.95, 0.72, 0.22, 1],
+
   unblockableColor: [1.0, 0.2, 0.1, 1],
 
   inactiveColor: [0.08, 0.09, 0.1, 0.72],
@@ -292,7 +300,7 @@ const safeAssetPath = (value: unknown) => {
 
   if (typeof value !== "string") return "";
 
-  const path = value.replaceAll("\\\\\\\\\\\\\\\\", "/").trim();
+  const path = value.replaceAll("\\", "/").trim();
 
   if (
 
@@ -468,6 +476,11 @@ const parseConfig = (payload: string): UiConfig | null => {
 
       activeColor: parseColor(value.activeColor, fallback.activeColor),
 
+      blockingOutlineColor: parseColor(
+        value.blockingOutlineColor,
+        parseColor(value.activeColor, fallback.activeColor),
+      ),
+
       attackColor: parseColor(value.attackColor, fallback.attackColor),
 
       unblockableColor: parseColor(
@@ -484,7 +497,13 @@ const parseConfig = (payload: string): UiConfig | null => {
 
       centerColor: parseColor(value.centerColor, fallback.centerColor),
 
-      centerActiveColor: parseColor(value.centerActiveColor, fallback.centerActiveColor),
+      centerActiveColor: parseColor(
+
+        value.centerActiveColor,
+
+        fallback.centerActiveColor,
+
+      ),
 
       sharedSegmentImage: safeAssetPath(value.sharedSegmentImage),
 
@@ -506,7 +525,19 @@ const parseConfig = (payload: string): UiConfig | null => {
 
         showCenter: npc.showCenter !== false,
 
-        centerPieceSizePercent: clamp(Number(npc.centerPieceSizePercent ?? npcFallback.centerPieceSizePercent), 10, 200),
+        centerPieceSizePercent: clamp(
+
+          Number(
+
+            npc.centerPieceSizePercent ?? npcFallback.centerPieceSizePercent,
+
+          ),
+
+          10,
+
+          200,
+
+        ),
 
         centerColor: parseColor(npc.centerColor, npcFallback.centerColor),
 
@@ -592,6 +623,11 @@ const parseConfig = (payload: string): UiConfig | null => {
 
         blockingColor: parseColor(npc.blockingColor, npcFallback.blockingColor),
 
+        blockingOutlineColor: parseColor(
+          npc.blockingOutlineColor,
+          parseColor(npc.blockingColor, npcFallback.blockingColor),
+        ),
+
         unblockableColor: parseColor(
 
           npc.unblockableColor,
@@ -645,11 +681,28 @@ const parseAttackWarnings = (payload: string): AttackWarning[] => {
       const id = Math.trunc(Number(candidate.id));
 
       const direction = Math.trunc(Number(candidate.direction));
+
       const blockDirection = Math.trunc(Number(candidate.blockDirection ?? 0));
 
-      if (!Number.isFinite(id) || id < 0 ||
-          !Number.isFinite(direction) || direction < 0 || direction > 3 ||
-          !Number.isFinite(blockDirection) || blockDirection < 0 || blockDirection > 3) {
+      if (
+
+        !Number.isFinite(id) ||
+
+        id < 0 ||
+
+        !Number.isFinite(direction) ||
+
+        direction < 0 ||
+
+        direction > 3 ||
+
+        !Number.isFinite(blockDirection) ||
+
+        blockDirection < 0 ||
+
+        blockDirection > 3
+
+      ) {
 
         return [];
 
@@ -664,6 +717,7 @@ const parseAttackWarnings = (payload: string): AttackWarning[] => {
           direction,
 
           blockDirection,
+
           blocking: candidate.blocking === true,
 
           xPercent: clamp(Number(candidate.xPercent), 0, 100),
@@ -821,70 +875,27 @@ const loadFirstAsset = (
   });
 
 const guardPaths = [
-
   // Top
-
-  `M110 8 Q114 10 120 14 L154 39 Q174 53 191 67 L198 73
-
-   Q200 76 196 79 L187 81 Q179 82 173 77 L141 52
-
-   Q125 39 110 29 Q95 39 79 52 L47 77 Q41 82 33 81
-
-   L24 79 Q20 76 22 73 L29 67 Q46 53 66 39
-
-   L100 14 Q106 10 110 8 Z`,
-
+  `M110 3 L140 24 L200 50 L180 60 L140 40 L110 23 L80 40 L40 60 L20 50 L80 24 Z`,
   // Right
-
-  `M194 87 Q189 84 182 85 L171 87 Q166 90 162 97
-
-   L143 124 Q128 146 118 166 L114 177 L114 199
-
-   Q114 204 118 201 L126 190 Q138 173 151 153
-
-   L172 122 Q185 104 193 94 Q196 90 194 87 Z`,
-
+  `M200 60 L190 132 L145 168 L114 216 L124 174 L174 130 L180 72 Z`,
   // Left
-
-  `M26 87 Q31 84 38 85 L49 87 Q54 90 58 97
-
-   L77 124 Q92 146 102 166 L106 177 L106 199
-
-   Q106 204 102 201 L94 190 Q82 173 69 153
-
-   L48 122 Q35 104 27 94 Q24 90 26 87 Z`,
-
+  `M20 60 L30 132 L75 168 L106 216 L96 174 L46 130 L40 72 Z`,
 ] as const;
 
-// Visual overlay only. These paths follow only the OUTER sides of the
-
-// existing three shield pieces; guardPaths and image clips are untouched.
-
+// Visual overlay only: trace the outer edges of the three shield segments.
 const guardOuterEdgePaths = [
-
-  // Top: from the left outside tip across the top crest to the right tip.
-
-  `M22 73 L29 67 Q46 53 66 39 L100 14 Q106 10 110 8
-
-   Q114 10 120 14 L154 39 Q174 53 191 67 L198 73`,
-
-  // Right: outside face from the upper tip to the lower point.
-
-  `M194 87 Q196 90 193 94 Q185 104 172 122 L151 153
-
-   Q138 173 126 190 L118 201 Q114 204 114 199`,
-
-  // Left: mirrored outside face from the upper tip to the lower point.
-
-  `M26 87 Q24 90 27 94 Q35 104 48 122 L69 153
-
-   Q82 173 94 190 L102 201 Q106 204 106 199`,
-
+  // Top
+  `M20 50 L80 24 L110 3 L140 24 L200 50`,
+  // Right
+  `M200 60 L190 132 L145 168 L114 216`,
+  // Left
+  `M20 60 L30 132 L75 168 L106 216`,
 ] as const;
 
 const playerVisualDirection = (direction: number) => {
 
-switch (direction) {
+  switch (direction) {
 
     case 1:
 
@@ -944,7 +955,13 @@ const npcVisualDirection = (rawDirection: number, mirror: boolean) => {
 
 // ============================================================================
 
-type ShieldPalette = Pick<UiConfig, "activeColor" | "inactiveColor" | "unblockableColor" | "borderColor">;
+type ShieldPalette = Pick<
+
+  UiConfig,
+
+  "activeColor" | "inactiveColor" | "unblockableColor" | "borderColor" | "blockingOutlineColor"
+
+>;
 
 type ShieldCenter = {
 
@@ -993,10 +1010,15 @@ type ShieldProps = {
   center: ShieldCenter;
 
   // Full shield while guarding; during an attack, show only the selected segment.
+
   mode: "shield" | "attack";
 
   // Draw outer rim accents while the actor is blocking.
+
   blocking?: boolean;
+
+  // Suppress interruption feedback when the entire HUD is being hidden.
+  visible?: boolean;
 
   npc?: boolean;
 
@@ -1027,13 +1049,50 @@ function shadeColor(color: Color, amount: number): Color {
 }
 
 function Shield(props: ShieldProps) {
+  const rimActive = () =>
+    props.mode === "shield" && props.visible !== false && props.blocking === true;
+  const [rimLost, setRimLost] = createSignal(false);
+  let previousRimActive = false;
+  let previousActorId = props.id;
+
+  // One pulse per falling edge, only while the shield remains visible.
+  // A returning guard immediately replaces the loss animation. No timers.
+  createEffect(() => {
+    const id = props.id;
+    const visible = props.visible !== false && props.mode === "shield";
+    const active = rimActive();
+
+    if (id !== previousActorId || !visible || active) {
+      setRimLost(false);
+    } else if (previousRimActive) {
+      setRimLost(true);
+    }
+
+    previousActorId = id;
+    previousRimActive = active;
+  });
 
   return (
 
     <svg
+
       class="shield-guard"
-      classList={{ "all-block": props.allBlock && !props.unblockable, "parry-flash": props.parryFlash }}
-      viewBox="0 0 220 220" role="presentation" aria-hidden="true">
+
+      classList={{
+
+        "all-block": props.allBlock && !props.unblockable,
+
+        "parry-flash": props.parryFlash,
+
+      }}
+
+      viewBox="0 0 220 220"
+
+      role="presentation"
+
+      aria-hidden="true"
+
+    >
 
       <defs>
 
@@ -1041,20 +1100,43 @@ function Shield(props: ShieldProps) {
 
           {(index: number) => {
 
-            const active = () => props.parryFlash || props.unblockable ||
-                                 props.allBlock || props.directionIndex === index;
+            const active = () =>
 
-            const isWhite = () => props.parryFlash ||
-                                  (props.allBlock && !props.unblockable);
+              props.parryFlash ||
 
-            const color = (): Color => isWhite()
-              ? [1, 1, 1, 1]
-              : props.unblockable
-                ? props.palette.unblockableColor
-                : active() ? props.palette.activeColor : props.palette.inactiveColor;
+              props.unblockable ||
+
+              props.allBlock ||
+
+              props.directionIndex === index;
+
+            const isWhite = () =>
+
+              props.parryFlash || (props.allBlock && !props.unblockable);
+
+            const color = (): Color =>
+
+              isWhite()
+
+                ? [1, 1, 1, 1]
+
+                : props.unblockable
+
+                  ? props.palette.unblockableColor
+
+                  : active()
+
+                    ? props.palette.activeColor
+
+                    : props.palette.inactiveColor;
 
             const fillColor = (shade: number) =>
-              colorToCss(isWhite() ? [1, 1, 1, 1] : shadeColor(color(), shade));
+
+              colorToCss(
+                isWhite()
+                  ? [1, 1, 1, 1]
+                  : shadeColor(color(), shade > 0 && !active() ? shade * 0.35 : shade),
+              );
 
             return (
 
@@ -1066,15 +1148,27 @@ function Shield(props: ShieldProps) {
 
                 </clipPath>
 
-                <linearGradient id={`${props.id}-segment-fill-${index}`} x1="10%" y1="0%" x2="90%" y2="100%">
+                <linearGradient
 
-                  <stop offset="0%" stop-color={fillColor(0.32)} />
+                  id={`${props.id}-segment-fill-${index}`}
 
-                  <stop offset="32%" stop-color={fillColor(0.08)} />
+                  x1="50%"
 
-                  <stop offset="72%" stop-color={fillColor(-0.08)} />
+                  y1="0%"
 
-                  <stop offset="100%" stop-color={fillColor(-0.32)} />
+                  x2="50%"
+
+                  y2="100%"
+
+                >
+
+                  <stop offset="0%" stop-color={fillColor(0.18)} />
+
+                  <stop offset="22%" stop-color={fillColor(0.04)} />
+
+                  <stop offset="65%" stop-color={fillColor(0)} />
+
+                  <stop offset="100%" stop-color={fillColor(-0.22)} />
 
                 </linearGradient>
 
@@ -1092,13 +1186,77 @@ function Shield(props: ShieldProps) {
 
         </clipPath>
 
-        <radialGradient id={`${props.id}-center-fill`} cx="30%" cy="25%" r="85%">
+        <radialGradient
 
-          <stop offset="0%" stop-color={colorToCss(shadeColor(props.center.active ? props.center.activeColor : props.center.color, 0.30))} />
+          id={`${props.id}-center-fill`}
 
-          <stop offset="55%" stop-color={colorToCss(props.center.active ? props.center.activeColor : props.center.color)} />
+          cx="30%"
 
-          <stop offset="100%" stop-color={colorToCss(shadeColor(props.center.active ? props.center.activeColor : props.center.color, -0.30))} />
+          cy="25%"
+
+          r="85%"
+
+        >
+
+          <stop
+
+            offset="0%"
+
+            stop-color={colorToCss(
+
+              shadeColor(
+
+                props.center.active
+
+                  ? props.center.activeColor
+
+                  : props.center.color,
+
+                0.3,
+
+              ),
+
+            )}
+
+          />
+
+          <stop
+
+            offset="55%"
+
+            stop-color={colorToCss(
+
+              props.center.active
+
+                ? props.center.activeColor
+
+                : props.center.color,
+
+            )}
+
+          />
+
+          <stop
+
+            offset="100%"
+
+            stop-color={colorToCss(
+
+              shadeColor(
+
+                props.center.active
+
+                  ? props.center.activeColor
+
+                  : props.center.color,
+
+                -0.3,
+
+              ),
+
+            )}
+
+          />
 
         </radialGradient>
 
@@ -1110,17 +1268,44 @@ function Shield(props: ShieldProps) {
 
           {(index: number) => {
 
-            const active = () => props.parryFlash || props.unblockable ||
-                                 props.allBlock || props.directionIndex === index;
+            const active = () =>
+
+              props.parryFlash ||
+
+              props.unblockable ||
+
+              props.allBlock ||
+
+              props.directionIndex === index;
 
             return (
 
               <g
-                classList={{ "direction-shield": true, active: active(), unblockable: props.unblockable }}
-                style={{
-                  display: props.mode === "attack" && props.directionIndex !== index ? "none" : undefined,
-                  opacity: `${(active() ? props.activeOpacityPercent : props.shieldOpacityPercent) / 100}`,
+
+                classList={{
+
+                  "direction-shield": true,
+
+                  active: active(),
+
+                  unblockable: props.unblockable,
+
                 }}
+
+                style={{
+
+                  display:
+
+                    props.mode === "attack" && props.directionIndex !== index
+
+                      ? "none"
+
+                      : undefined,
+
+                  opacity: `${(active() ? props.activeOpacityPercent : props.shieldOpacityPercent) / 100}`,
+
+                }}
+
               >
 
                 <path
@@ -1137,7 +1322,8 @@ function Shield(props: ShieldProps) {
 
                   stroke-width="1.5"
 
-                  stroke-linejoin="round"
+                  stroke-linejoin="miter"
+                  stroke-miterlimit="3"
 
                 />
 
@@ -1151,7 +1337,13 @@ function Shield(props: ShieldProps) {
 
                     href={props.segmentAssets[index]}
 
-                    x="0" y="0" width="220" height="220"
+                    x="0"
+
+                    y="0"
+
+                    width="220"
+
+                    height="220"
 
                     preserveAspectRatio="xMidYMid slice"
 
@@ -1169,42 +1361,47 @@ function Shield(props: ShieldProps) {
 
         </For>
 
-        {/* Player guard rim: outside edge only; drawn over the existing images.
-
-            No changes to the original paths, clipping or shield shapes. */}
-
-        <Show when={props.blocking === true && props.mode === "shield"}>
-
-          <For each={guardOuterEdgePaths}>
-
-            {(edgePath) => (
-
-              <path
-
-                class="player-block-outer-edge"
-
-                d={edgePath}
-
-                fill="none"
-
-                stroke={colorToCss(props.palette.activeColor)}
-
-                stroke-width="2"
-
-                stroke-linecap="round"
-
-                stroke-linejoin="round"
-
-                vector-effect="non-scaling-stroke"
-
-                pointer-events="none"
-
-              />
-
-            )}
-
-          </For>
-
+        {/* Keep the rim mounted throughout shield mode so CSS can animate
+            both loss and recovery of the actual blocking state. */}
+        <Show when={props.mode === "shield"}>
+          <g
+            class="block-edge-rim"
+            classList={{
+              "block-edge-active": rimActive(),
+              "block-edge-lost": rimLost() && !rimActive() && props.visible !== false,
+            }}
+            fill="none"
+            pointer-events="none"
+          >
+            <For each={guardOuterEdgePaths}>
+              {(edgePath) => (
+                <path
+                  class="block-edge-halo"
+                  d={edgePath}
+                  stroke={colorToCss(props.palette.blockingOutlineColor)}
+                  stroke-width="6"
+                  stroke-linecap="butt"
+                  stroke-linejoin="miter"
+                  stroke-miterlimit="3"
+                  vector-effect="non-scaling-stroke"
+                />
+              )}
+            </For>
+            <For each={guardOuterEdgePaths}>
+              {(edgePath) => (
+                <path
+                  class="player-block-outer-edge"
+                  d={edgePath}
+                  stroke={colorToCss(shadeColor(props.palette.blockingOutlineColor, 0.4))}
+                  stroke-width="3"
+                  stroke-linecap="butt"
+                  stroke-linejoin="miter"
+                  stroke-miterlimit="3"
+                  vector-effect="non-scaling-stroke"
+                />
+              )}
+            </For>
+          </g>
         </Show>
 
         <Show when={props.center.visible && props.mode === "shield"}>
@@ -1229,7 +1426,11 @@ function Shield(props: ShieldProps) {
 
               class="center-piece"
 
-              cx="110" cy="95" r={props.center.radius}
+              cx="110"
+
+              cy="95"
+
+              r={props.center.radius}
 
               fill={`url(#${props.id}-center-fill)`}
 
@@ -1280,29 +1481,51 @@ function App() {
   const [config, setConfig] = createSignal(defaultConfig());
 
   const [direction, setDirection] = createSignal(0);
+
   const [attackDirection, setAttackDirection] = createSignal(0);
+
   const [parrying, setParrying] = createSignal(false);
 
   // Keep the last attack segment mounted while the HUD fades out. Otherwise
+
   // AttackDirectionFHB resetting to 0 switches the SVG back to a full shield
+
   // before the existing opacity transition has finished.
-  const [fadingPlayerAttackDirection, setFadingPlayerAttackDirection] = createSignal(0);
+
+  const [fadingPlayerAttackDirection, setFadingPlayerAttackDirection] =
+
+    createSignal(0);
+
   let playerAttackFadeFallback: ReturnType<typeof setTimeout> | undefined;
 
   // Normal completion is the HUD's CSS opacity transitionend. This is only a
+
   // safety fallback for frontends where the transition event never fires.
+
   createEffect(() => {
+
     const fading = fadingPlayerAttackDirection();
+
     if (playerAttackFadeFallback !== undefined) {
+
       clearTimeout(playerAttackFadeFallback);
+
       playerAttackFadeFallback = undefined;
+
     }
+
     if (fading !== 0) {
+
       playerAttackFadeFallback = setTimeout(() => {
+
         setFadingPlayerAttackDirection(0);
+
         playerAttackFadeFallback = undefined;
+
       }, 2000);
+
     }
+
   });
 
   const [allBlock, setAllBlock] = createSignal(false);
@@ -1318,9 +1541,17 @@ function App() {
   let parryFlashTimer: ReturnType<typeof setTimeout> | undefined;
 
   // Rising-edge success flashes are tracked per NPC, not globally. This
+
   // prevents one actor's parry from flashing another actor's indicator.
-  const [npcParryFlashes, setNpcParryFlashes] = createSignal<Set<number>>(new Set());
+
+  const [npcParryFlashes, setNpcParryFlashes] = createSignal<Set<number>>(
+
+    new Set(),
+
+  );
+
   const lastNpcParrySuccess = new Map<number, boolean>();
+
   const npcParryTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
   const [runtime, setRuntime] = createSignal({
@@ -1371,23 +1602,66 @@ function App() {
 
   directionReceiver = (payload) => {
 
-    const [rawDirection, rawAllBlock, rawUnblockable, rawParrySuccess, rawBlocking, rawAttackDirection, rawParrying] =
+    const [
 
-      payload.split("|");
+      rawDirection,
+
+      rawAllBlock,
+
+      rawUnblockable,
+
+      rawParrySuccess,
+
+      rawBlocking,
+
+      rawAttackDirection,
+
+      rawParrying,
+
+    ] = payload.split("|");
 
     const previousAttackDirection = attackDirection();
-    const nextAttackDirection = clamp(parseInt(rawAttackDirection, 10) || 0, 0, 3);
+
+    const nextAttackDirection = clamp(
+
+      parseInt(rawAttackDirection, 10) || 0,
+
+      0,
+
+      3,
+
+    );
+
     const nextBlocking = rawBlocking === "1";
+
     const nextParrying = rawParrying === "1";
+
     const nextParrySuccess = rawParrySuccess === "1";
 
     // Preserve the last attack segment through any guard-state changes at
+
     // attack end; only a fresh attack or special animation overrides the fade.
-    if (nextAttackDirection !== 0 || nextParrying || nextParrySuccess ||
-        rawAllBlock === "1" || rawUnblockable === "1") {
+
+    if (
+
+      nextAttackDirection !== 0 ||
+
+      nextParrying ||
+
+      nextParrySuccess ||
+
+      rawAllBlock === "1" ||
+
+      rawUnblockable === "1"
+
+    ) {
+
       setFadingPlayerAttackDirection(0);
+
     } else if (previousAttackDirection !== 0 && nextAttackDirection === 0) {
+
       setFadingPlayerAttackDirection(previousAttackDirection);
+
     }
 
     setDirection(clamp(parseInt(rawDirection, 10) || 0, 0, 3));
@@ -1395,7 +1669,9 @@ function App() {
     setAllBlock(rawAllBlock === "1");
 
     setBlocking(nextBlocking);
+
     setAttackDirection(nextAttackDirection);
+
     setParrying(nextParrying);
 
     setUnblockable(rawUnblockable === "1");
@@ -1451,43 +1727,83 @@ function App() {
   };
 
   attackWarningsReceiver = (payload) => {
+
     const warnings = parseAttackWarnings(payload);
+
     const visibleIds = new Set(warnings.map((warning) => warning.id));
 
     // Drop parry state when an NPC is no longer represented on the HUD.
+
     for (const id of lastNpcParrySuccess.keys()) {
+
       if (visibleIds.has(id)) continue;
+
       lastNpcParrySuccess.delete(id);
+
       const timer = npcParryTimers.get(id);
+
       if (timer !== undefined) clearTimeout(timer);
+
       npcParryTimers.delete(id);
+
       setNpcParryFlashes((previous) => {
+
         if (!previous.has(id)) return previous;
+
         const next = new Set(previous);
+
         next.delete(id);
+
         return next;
+
       });
+
     }
 
     for (const warning of warnings) {
+
       const wasSuccessful = lastNpcParrySuccess.get(warning.id) === true;
+
       if (warning.parrySuccess && !wasSuccessful) {
+
         setNpcParryFlashes((previous) => new Set(previous).add(warning.id));
+
         const previousTimer = npcParryTimers.get(warning.id);
+
         if (previousTimer !== undefined) clearTimeout(previousTimer);
-        npcParryTimers.set(warning.id, setTimeout(() => {
-          setNpcParryFlashes((previous) => {
-            if (!previous.has(warning.id)) return previous;
-            const next = new Set(previous);
-            next.delete(warning.id);
-            return next;
-          });
-          npcParryTimers.delete(warning.id);
-        }, 400));
+
+        npcParryTimers.set(
+
+          warning.id,
+
+          setTimeout(() => {
+
+            setNpcParryFlashes((previous) => {
+
+              if (!previous.has(warning.id)) return previous;
+
+              const next = new Set(previous);
+
+              next.delete(warning.id);
+
+              return next;
+
+            });
+
+            npcParryTimers.delete(warning.id);
+
+          }, 400),
+
+        );
+
       }
+
       lastNpcParrySuccess.set(warning.id, warning.parrySuccess);
+
     }
+
     setAttackWarnings(warnings);
+
   };
 
   if (pendingSettings) settingsReceiver(pendingSettings);
@@ -1504,11 +1820,17 @@ function App() {
 
     const paths = JSON.stringify([
 
-      current.sharedSegmentImage, ...current.segmentImages,
+      current.sharedSegmentImage,
 
-      current.npc.sharedSegmentImage, ...current.npc.segmentImages,
+      ...current.segmentImages,
 
-      current.centerImage, current.npc.centerImage,
+      current.npc.sharedSegmentImage,
+
+      ...current.npc.segmentImages,
+
+      current.centerImage,
+
+      current.npc.centerImage,
 
     ]);
 
@@ -1634,13 +1956,21 @@ function App() {
 
       ? [current.npc.centerImage]
 
-      : supportedExtensions.map((extension) => `./Assets/ForHonorCombat/Default/Center.${extension}`);
+      : supportedExtensions.map(
 
-    void loadFirstAsset(npcCenterCandidates, generation, getGeneration).then((path) => {
+          (extension) => `./Assets/ForHonorCombat/Default/Center.${extension}`,
 
-      if (generation === assetGeneration) setNpcCenterAsset(path);
+        );
 
-    });
+    void loadFirstAsset(npcCenterCandidates, generation, getGeneration).then(
+
+      (path) => {
+
+        if (generation === assetGeneration) setNpcCenterAsset(path);
+
+      },
+
+    );
 
   });
 
@@ -1648,7 +1978,7 @@ function App() {
 
   const guardCenterRadius = createMemo(() =>
 
-    Math.max(0.7, 7 * config().centerPieceSizePercent / 100),
+    Math.max(0.7, (7 * config().centerPieceSizePercent) / 100),
 
   );
 
@@ -1662,15 +1992,7 @@ function App() {
 
     const angle =
 
-      direction() === 1
-
-        ? -Math.PI / 2
-
-        : direction() === 2
-
-          ? 0
-
-          : Math.PI;
+      direction() === 1 ? -Math.PI / 2 : direction() === 2 ? 0 : Math.PI;
 
     const distance = config().centerMovementPixels;
 
@@ -1686,9 +2008,9 @@ function App() {
 
   // Only a genuinely displaced center uses the active center color/opacity.
 
-  const centerIsActive = createMemo(() =>
+  const centerIsActive = createMemo(
 
-    centerOffset().x !== 0 || centerOffset().y !== 0,
+    () => centerOffset().x !== 0 || centerOffset().y !== 0,
 
   );
 
@@ -1706,18 +2028,49 @@ function App() {
 
   const effectiveScale = createMemo(
 
-    () => (config().scalePercent / 100) * (config().scaleWithResolution ? runtime().resolutionScale : 1),
+    () =>
+
+      (config().scalePercent / 100) *
+
+      (config().scaleWithResolution ? runtime().resolutionScale : 1),
 
   );
 
   // AttackDirectionFHB is the same player/NPC direction signal.
+
   // Its owner assigns and resets it; the HUD only reads it.
-  const playerAttackMode = createMemo(() =>
-    (attackDirection() !== 0 || fadingPlayerAttackDirection() !== 0) &&
-    !allBlock() && !parryFlash() && !unblockable() && !parrying(),
+
+  const playerAttackMode = createMemo(
+
+    () =>
+
+      (attackDirection() !== 0 || fadingPlayerAttackDirection() !== 0) &&
+
+      !allBlock() &&
+
+      !parryFlash() &&
+
+      !unblockable() &&
+
+      !parrying(),
+
   );
+
   const playerShownDirection = createMemo(() =>
-    playerAttackMode() ? (attackDirection() || fadingPlayerAttackDirection()) : direction(),
+
+    playerAttackMode()
+
+      ? attackDirection() || fadingPlayerAttackDirection()
+
+      : direction(),
+
+  );
+
+  const playerHudVisible = createMemo(() =>
+    config().enabled &&
+    (runtime().eligible || (config().editMode && runtime().previewEligible)) &&
+    (!parrying() || parryFlash()) &&
+    fadingPlayerAttackDirection() === 0,
   );
 
   return (
@@ -1730,22 +2083,32 @@ function App() {
 
         classList={{
 
-          "hud-visible": config().enabled &&
-
-            (runtime().eligible || (config().editMode && runtime().previewEligible)) &&
-            (!parrying() || parryFlash()) && fadingPlayerAttackDirection() === 0,
+          "hud-visible": playerHudVisible(),
 
           "parry-success": parryFlash(),
 
         }}
 
         // Leave the rendered attack segment in place until opacity reaches zero.
+
         // Clearing the latch before this event is what caused the shield flash.
+
         onTransitionEnd={(event) => {
-          if (event.target === event.currentTarget && event.propertyName === "opacity" &&
-              fadingPlayerAttackDirection() !== 0) {
+
+          if (
+
+            event.target === event.currentTarget &&
+
+            event.propertyName === "opacity" &&
+
+            fadingPlayerAttackDirection() !== 0
+
+          ) {
+
             setFadingPlayerAttackDirection(0);
+
           }
+
         }}
 
         style={{
@@ -1778,13 +2141,21 @@ function App() {
 
           blocking={blocking()}
 
+          visible={playerHudVisible()}
+
           unblockable={unblockable()}
 
           rotationDegrees={config().rotationDegrees}
 
-          palette={playerAttackMode()
-            ? { ...config(), activeColor: config().attackColor }
-            : config()}
+          palette={
+
+            playerAttackMode()
+
+              ? { ...config(), activeColor: config().attackColor }
+
+              : config()
+
+          }
 
           shieldOpacityPercent={config().opacityPercent}
 
@@ -1836,15 +2207,31 @@ function App() {
 
               (config().npc.scalePercent / 100) *
 
-              (config().npc.scaleWithResolution ? warning().resolutionScale : 1) *
+              (config().npc.scaleWithResolution
+
+                ? warning().resolutionScale
+
+                : 1) *
 
               (config().npc.scaleWithDistance ? warning().distanceScale : 1);
 
             // A nonzero attack direction selects the single-icon display.
+
             // Special defensive states continue to use the full shield.
-            const npcAttackMode = () => warning().direction !== 0 &&
-              !warning().allBlock && !warning().parryActive && !warning().parryWindow &&
-              !warning().unblockable && !npcParryFlashes().has(warning().id);
+
+            const npcAttackMode = () =>
+
+              warning().direction !== 0 &&
+
+              !warning().allBlock &&
+
+              !warning().parryActive &&
+
+              !warning().parryWindow &&
+
+              !warning().unblockable &&
+
+              !npcParryFlashes().has(warning().id);
 
             return (
 
@@ -1853,15 +2240,26 @@ function App() {
                 class="honor-hud attack-warning"
 
                 classList={{
+
                   "hit-frame-flash": warning().hitFrameFlash,
+
                   "parry-success": npcParryFlashes().has(warning().id),
+
                 }}
 
                 data-threat-id={warning().id}
 
                 style={{
-                  display: (warning().parryActive || warning().parryWindow) &&
-                    !npcParryFlashes().has(warning().id) ? "none" : undefined,
+
+                  display:
+
+                    (warning().parryActive || warning().parryWindow) &&
+
+                    !npcParryFlashes().has(warning().id)
+
+                      ? "none"
+
+                      : undefined,
 
                   left: `calc(${warning().xPercent}% + ${config().npc.offsetXPixels * warning().resolutionScale}px)`,
 
@@ -1882,9 +2280,19 @@ function App() {
                   id={`fhc-attack-warning-${warning().id}`}
 
                   directionIndex={npcVisualDirection(
-                    npcAttackMode() ? warning().direction :
-                      (warning().blocking ? warning().blockDirection : warning().direction),
+
+                    npcAttackMode()
+
+                      ? warning().direction
+
+                      : (warning().blocking || warning().blockDirection !== 0)
+
+                        ? warning().blockDirection
+
+                        : warning().direction,
+
                     config().npc.mirrorAttackDirections,
+
                   )}
 
                   mode={npcAttackMode() ? "attack" : "shield"}
@@ -1895,15 +2303,29 @@ function App() {
 
                   blocking={warning().blocking && !npcAttackMode()}
 
+                  visible={
+                    !(warning().parryActive || warning().parryWindow) ||
+                    npcParryFlashes().has(warning().id)
+                  }
+
                   unblockable={warning().unblockable}
 
                   rotationDegrees={config().npc.rotationDegrees}
 
                   palette={{
+
                     ...config().npc,
-                    activeColor: !npcAttackMode() && warning().blocking && warning().blockDirection !== 0
-                      ? config().npc.blockingColor
-                      : config().npc.activeColor,
+
+                    activeColor:
+
+                      !npcAttackMode() &&
+
+                      warning().blockDirection !== 0
+
+                        ? config().npc.blockingColor
+
+                        : config().npc.activeColor,
+
                   }}
 
                   shieldOpacityPercent={config().npc.opacityPercent}
@@ -1918,7 +2340,13 @@ function App() {
 
                     visible: config().npc.showCenter,
 
-                    radius: Math.max(0.7, 7 * config().npc.centerPieceSizePercent / 100),
+                    radius: Math.max(
+
+                      0.7,
+
+                      (7 * config().npc.centerPieceSizePercent) / 100,
+
+                    ),
 
                     color: config().npc.centerColor,
 

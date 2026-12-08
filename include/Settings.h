@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <string>
 
 namespace Settings {
@@ -8,6 +9,11 @@ namespace Settings {
     extern float blockSkillLevel;
     extern bool hasEmpoweredBlock;
     extern bool empoweredBlockRequired;
+    extern bool directionalAttacksEnabled;
+    extern float baseBlockDamageReduction;
+    extern float failedBlockDamageBonus;
+    extern float lightBlockTimeSlowMagnitude;
+    extern float heavyBlockTimeSlowMagnitude;
     extern float lightAttackReductionPerLevel;
     extern float powerAttackReductionPerLevel;
     extern float lightAttackerStagger;
@@ -96,9 +102,15 @@ namespace Settings {
     extern PlayerUISettings PlayerUI;
     extern NPCUISettings NPCUI;
     void Load();
-    void Save();
+    bool Save();  // True only when all central INI writes succeed.
     void ResetToDefaults();
     // Called after startup and whenever the Debug Logging option is saved.
     // Disabled means no runtime logging; startup diagnostics are preserved.
     void ApplyRuntimeLogging();
+
+    // Shared INI access for settings owned by other modules.
+    std::uint32_t ReadIniString(const char* section, const char* key, const char* fallback, char* buffer,
+                                std::uint32_t capacity);
+    std::uint32_t ReadIniInt(const char* section, const char* key, int fallback);
+    bool WriteIniValue(const char* section, const char* key, const char* value);
 }

@@ -140,10 +140,13 @@ namespace Gameplay {
         if (auto* dataHandler = RE::TESDataHandler::GetSingleton()) {
             if (auto* timeSlow = dataHandler->LookupForm<RE::SpellItem>(0x80C, "For Honor Blocking.esp")) {
                 if (auto* caster = defender->GetMagicCaster(RE::MagicSystem::CastingSource::kInstant)) {
-                    caster->CastSpellImmediate(timeSlow, false, defender, 1.0f, false, 0.0f, defender);
+                    const float magnitude =
+                        powerAttack ? Settings::heavyBlockTimeSlowMagnitude : Settings::lightBlockTimeSlowMagnitude;
+                    caster->CastSpellImmediate(timeSlow, false, defender, 1.0f, false, magnitude, defender);
 
                     if (Settings::debugLogging) {
-                        logger::info("PRECISION BLOCK | TimeSlow_FHB cast on {}", defender->GetName());
+                        logger::info("PRECISION BLOCK | TimeSlow_FHB cast on {} | Type={} | Magnitude={}",
+                                     defender->GetName(), powerAttack ? "HEAVY" : "LIGHT", magnitude);
                     }
                 }
             } else {

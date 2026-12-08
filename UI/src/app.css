@@ -126,3 +126,74 @@
     vector-effect: non-scaling-stroke;
 }
 
+.shield-guard .shield-segment {
+    stroke-width: 1;
+}
+
+/* Keep the full shield stationary; only the shared outer rim moves.
+   Scale around the shield's 220 x 220 viewBox center, not the path bounds. */
+.shield-guard .block-edge-rim {
+    opacity: 0;
+    transform-box: view-box;
+    transform-origin: 50% 50%;
+    transform: scale(1);
+    transition: opacity 55ms ease-out;
+    pointer-events: none;
+}
+
+.shield-guard .block-edge-rim.block-edge-active {
+    opacity: 1;
+    animation: block-edge-recover 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.shield-guard .player-block-outer-edge {
+    stroke-width: 3;
+}
+
+.shield-guard .block-edge-halo {
+    stroke-width: 6;
+    opacity: 0.38;
+}
+
+.shield-guard .block-edge-active .block-edge-halo {
+    animation: block-edge-return 200ms ease-out both;
+}
+
+/* A falling edge triggers this once, then stays invisible until guard returns.
+   Both layers turn red, independently of the configured normal guard color. */
+.shield-guard .block-edge-rim.block-edge-lost {
+    animation: block-edge-loss 160ms ease-out both;
+}
+
+.shield-guard .block-edge-lost .player-block-outer-edge {
+    stroke: #ff554d;
+    stroke-width: 3.5;
+}
+
+.shield-guard .block-edge-lost .block-edge-halo {
+    stroke: #ff241f;
+    stroke-width: 8;
+    opacity: 0.68;
+}
+
+@keyframes block-edge-loss {
+    0%   { opacity: 1; transform: scale(1); }
+    35%  { opacity: 1; transform: scale(1.08); }
+    100% { opacity: 0; transform: scale(1.08); }
+}
+
+@keyframes block-edge-recover {
+    0%   { opacity: 0.9; transform: scale(1.10); }
+    35%  { opacity: 1; }
+    100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes block-edge-return {
+    0%   { stroke-width: 9; opacity: 0.85; }
+    35%  { stroke-width: 8; opacity: 0.72; }
+    100% { stroke-width: 6; opacity: 0.38; }
+}
+
+.shield-guard .center-piece {
+    stroke-width: 1;
+}

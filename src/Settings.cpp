@@ -1,6 +1,12 @@
 #include "Settings.h"
 
 #include <Windows.h>
+#include <filesystem>
+#include <system_error>
+#include <vector>
+#include <RE/Skyrim.h>
+#include <SKSE/SKSE.h>
+#include "NPCDirectionalBlock.h"
 
 #include <string>
 
@@ -13,12 +19,112 @@
 #include <cstdio>
 
 #include "AttackCancel.h"
+
 #include "AttackTrackingMode.h"
+
 #include "InputTracking.h"
 
 #include "logger.h"
 
 namespace Settings {
+
+    namespace {
+        bool saveSucceeded = true;
+
+        void ReportError(const char* section, const char* key, DWORD error) {
+            saveSucceeded = false;
+            // Persistence errors must be visible even when runtime debug logging is off.
+            if (auto log = spdlog::default_logger()) {
+                auto diagnostics = log->clone("FHB INI");
+                diagnostics->set_level(spdlog::level::err);
+                diagnostics->error("[FHB INI] Write/path failure [{}] {} (Win32 error {})", section, key, error);
+                diagnostics->flush();
+            }
+        }
+
+        const std::wstring& IniPath() {
+            static const std::wstring path = []() -> std::wstring {
+                std::vector<wchar_t> buffer(32768);
+                const DWORD size = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+                if (!size || size >= buffer.size()) {
+                    ReportError("INI", "GetModuleFileNameW", size ? ERROR_INSUFFICIENT_BUFFER : GetLastError());
+                    return {};
+                }
+                return (std::filesystem::path(std::wstring(buffer.data(), size)).parent_path() /
+                        L"Data" / L"SKSE" / L"Plugins" / L"ForHonorBlocking.ini").wstring();
+            }();
+            return path;
+        }
+
+        std::wstring Wide(const char* text) {
+            if (!text || !*text) return {};
+            const int count = MultiByteToWideChar(CP_ACP, 0, text, -1, nullptr, 0);
+            if (count <= 0) return {};
+            std::wstring result(static_cast<std::size_t>(count), L'\0');
+            if (!MultiByteToWideChar(CP_ACP, 0, text, -1, result.data(), count)) return {};
+            result.resize(static_cast<std::size_t>(count - 1));
+            return result;
+        }
+
+    } // namespace
+
+    std::uint32_t ReadIniString(const char* section, const char* key, const char* fallback,
+                            char* buffer, std::uint32_t capacity) {
+        if (!buffer || !capacity) return 0;
+        const auto wSection = Wide(section);
+        const auto wKey = Wide(key);
+        const auto wFallback = Wide(fallback);
+        std::vector<wchar_t> wideBuffer(capacity, L'\0');
+        std::wstring value = wFallback;
+        if (!IniPath().empty()) {
+            GetPrivateProfileStringW(wSection.c_str(), wKey.c_str(), wFallback.c_str(),
+                                    wideBuffer.data(), capacity, IniPath().c_str());
+            value = wideBuffer.data();
+        }
+        // Keep the legacy narrow-string format for existing callers/Editor IDs.
+        while (!value.empty()) {
+            const int bytes = WideCharToMultiByte(CP_ACP, 0, value.c_str(), -1, nullptr, 0, nullptr, nullptr);
+            if (bytes > 0 && static_cast<DWORD>(bytes) <= capacity) {
+                if (WideCharToMultiByte(CP_ACP, 0, value.c_str(), -1, buffer,
+                                       static_cast<int>(capacity), nullptr, nullptr)) {
+                    return static_cast<DWORD>(bytes - 1);
+                }
+            }
+            value.pop_back();
+        }
+        buffer[0] = '\0';
+        return 0;
+    }
+
+    std::uint32_t ReadIniInt(const char* section, const char* key, int fallback) {
+        if (IniPath().empty()) return static_cast<UINT>(fallback);
+        const auto wSection = Wide(section);
+        const auto wKey = Wide(key);
+        return GetPrivateProfileIntW(wSection.c_str(), wKey.c_str(), fallback, IniPath().c_str());
+    }
+
+    bool WriteIniValue(const char* section, const char* key, const char* value) {
+        if (IniPath().empty()) {
+            saveSucceeded = false;
+            return false;
+        }
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(IniPath()).parent_path(), ec);
+        if (ec) {
+            ReportError(section, key, static_cast<DWORD>(ec.value()));
+            return false;
+        }
+        const auto wSection = Wide(section);
+        const auto wKey = Wide(key);
+        const auto wValue = Wide(value);
+        SetLastError(ERROR_SUCCESS);
+        if (!WritePrivateProfileStringW(wSection.c_str(), wKey.c_str(), wValue.c_str(), IniPath().c_str())) {
+            ReportError(section, key, GetLastError());
+            return false;
+        }
+        return true;
+    }
+
 
     // ============================================================================
 
@@ -33,6 +139,15 @@ namespace Settings {
     bool hasEmpoweredBlock = false;
 
     bool empoweredBlockRequired = false;
+    bool directionalAttacksEnabled = true;
+
+    float baseBlockDamageReduction = 25.0f;
+
+    float failedBlockDamageBonus = 25.0f;
+
+    float lightBlockTimeSlowMagnitude = 0.0f;
+
+    float heavyBlockTimeSlowMagnitude = 0.0f;
 
     float lightAttackReductionPerLevel = 1.0f;
 
@@ -102,7 +217,7 @@ namespace Settings {
 
         constexpr const char* kAttackCancelSection = "AttackCancel";
 
-        constexpr const char* kConfigPath = "Data/SKSE/Plugins/ForHonorBlocking.ini";
+
 
         // ============================================================================
 
@@ -116,7 +231,7 @@ namespace Settings {
 
             char buffer[64]{};
 
-            GetPrivateProfileStringA(section, key, "", buffer, sizeof(buffer), kConfigPath);
+            ReadIniString(section, key, "", buffer, sizeof(buffer));
 
             if (buffer[0] == '\0') {
 
@@ -144,7 +259,7 @@ namespace Settings {
 
         int GetInputTrackingInt(const char* key, int defaultValue) {
 
-            return static_cast<int>(GetPrivateProfileIntA(kInputTrackingSection, key, defaultValue, kConfigPath));
+            return static_cast<int>(ReadIniInt(kInputTrackingSection, key, defaultValue));
 
         }
 
@@ -160,7 +275,7 @@ namespace Settings {
 
             const std::string valueString = std::to_string(value);
 
-            WritePrivateProfileStringA(section, key, valueString.c_str(), kConfigPath);
+            WriteIniValue(section, key, valueString.c_str());
 
         }
 
@@ -174,7 +289,7 @@ namespace Settings {
 
             const std::string valueString = std::to_string(value);
 
-            WritePrivateProfileStringA(kInputTrackingSection, key, valueString.c_str(), kConfigPath);
+            WriteIniValue(kInputTrackingSection, key, valueString.c_str());
 
         }
 
@@ -182,7 +297,7 @@ namespace Settings {
 
             char buffer[256]{};
 
-            GetPrivateProfileStringA(kSection, key, defaultValue, buffer, sizeof(buffer), kConfigPath);
+            ReadIniString(kSection, key, defaultValue, buffer, sizeof(buffer));
 
             return buffer;
 
@@ -190,7 +305,7 @@ namespace Settings {
 
         void WriteString(const char* key, const std::string& value) {
 
-            WritePrivateProfileStringA(kSection, key, value.c_str(), kConfigPath);
+            WriteIniValue(kSection, key, value.c_str());
 
         }
 
@@ -208,7 +323,7 @@ namespace Settings {
 
         int ReadHudInt(const char* section, const char* name, int fallback) {
 
-            return static_cast<int>(GetPrivateProfileIntA(section, name, fallback, kConfigPath));
+            return static_cast<int>(ReadIniInt(section, name, fallback));
 
         }
 
@@ -222,7 +337,7 @@ namespace Settings {
 
             char data[512]{};
 
-            GetPrivateProfileStringA(section, name, fallback.c_str(), data, sizeof(data), kConfigPath);
+            ReadIniString(section, name, fallback.c_str(), data, sizeof(data));
 
             return data;
 
@@ -232,7 +347,7 @@ namespace Settings {
 
             const auto data = std::to_string(value);
 
-            WritePrivateProfileStringA(section, name, data.c_str(), kConfigPath);
+            WriteIniValue(section, name, data.c_str());
 
         }
 
@@ -244,7 +359,7 @@ namespace Settings {
 
         void WriteHudString(const char* section, const char* name, const std::string& value) {
 
-            WritePrivateProfileStringA(section, name, value.c_str(), kConfigPath);
+            WriteIniValue(section, name, value.c_str());
 
         }
 
@@ -295,6 +410,7 @@ namespace Settings {
             s.showOnlyWhileBlocking = ReadHudBool(section, "showOnlyWhileBlocking", s.showOnlyWhileBlocking);
 
             s.requireTDMTargetLock = ReadHudBool(section, "requireTDMTargetLock", s.requireTDMTargetLock);
+            s.unlockTDMOnBlockRelease = ReadHudBool(section, "unlockTDMOnBlockRelease", s.unlockTDMOnBlockRelease);
 
             s.showCenter = ReadHudBool(section, "showCenter", s.showCenter);
 
@@ -369,6 +485,7 @@ namespace Settings {
             s.scaleWithDistance = ReadHudBool(section, "scaleWithDistance", s.scaleWithDistance);
 
             s.mirrorAttackDirections = ReadHudBool(section, "mirrorAttackDirections", s.mirrorAttackDirections);
+            s.topThreshold = GetFloatInSection(section, "topThreshold", s.topThreshold);
 
             s.showCenter = ReadHudBool(section, "showCenter", s.showCenter);
 
@@ -425,6 +542,7 @@ namespace Settings {
             WriteHudBool(section, "showOnlyWhileBlocking", s.showOnlyWhileBlocking);
 
             WriteHudBool(section, "requireTDMTargetLock", s.requireTDMTargetLock);
+            WriteHudBool(section, "unlockTDMOnBlockRelease", s.unlockTDMOnBlockRelease);
 
             WriteHudBool(section, "showCenter", s.showCenter);
 
@@ -499,6 +617,7 @@ namespace Settings {
             WriteHudBool(section, "scaleWithDistance", s.scaleWithDistance);
 
             WriteHudBool(section, "mirrorAttackDirections", s.mirrorAttackDirections);
+            WriteFloatInSection(section, "topThreshold", s.topThreshold);
 
             WriteHudBool(section, "showCenter", s.showCenter);
 
@@ -550,11 +669,73 @@ namespace Settings {
 
     // ============================================================================
 
+    namespace {
+        template <class Config>
+        void LoadCancelExtras(Config& config) {
+            if constexpr (requires { config.useWeaponSwingWindow; }) {
+                config.useWeaponSwingWindow = ReadHudBool(kAttackCancelSection, "UseWeaponSwingWindow", config.useWeaponSwingWindow);
+            }
+        }
+
+        template <class Config>
+        void SaveCancelExtras(const Config& config) {
+            if constexpr (requires { config.useWeaponSwingWindow; }) {
+                WriteHudBool(kAttackCancelSection, "UseWeaponSwingWindow", config.useWeaponSwingWindow);
+            }
+        }
+
+        RE::TESGlobal* DirectionalAttacksGlobal() {
+            auto* handler = RE::TESDataHandler::GetSingleton();
+            return handler ? handler->LookupForm<RE::TESGlobal>(0x825, "For Honor Blocking.esp") : nullptr;
+        }
+
+        void ApplySavedDirectionalAttacks() {
+            if (auto* global = DirectionalAttacksGlobal()) {
+                global->value = directionalAttacksEnabled ? 1.0f : 0.0f;
+            }
+        }
+
+        void OnSettingsMessage(SKSE::MessagingInterface::Message* message) {
+            if (!message) return;
+            if (message->type == SKSE::MessagingInterface::kDataLoaded ||
+                message->type == SKSE::MessagingInterface::kPostLoadGame ||
+                message->type == SKSE::MessagingInterface::kNewGame) {
+                ApplySavedDirectionalAttacks();
+            }
+        }
+    }
+
     void Load() {
+        const auto pathUtf8 = std::filesystem::path(IniPath()).u8string();
+        const std::string iniPath(pathUtf8.begin(), pathUtf8.end());
+        logger::info("[FHB INI] Loading settings from {}", iniPath);
+        directionalAttacksEnabled = ReadHudBool(kSection, "DirectionalAttacksEnabled", true);
+        static bool listenerRegistered = false;
+        if (!listenerRegistered) {
+            if (auto* messaging = SKSE::GetMessagingInterface()) {
+                listenerRegistered = messaging->RegisterListener(OnSettingsMessage);
+            }
+            if (!listenerRegistered) {
+                logger::error("[FHB INI] Failed to register directional attacks settings listener");
+            }
+        }
+        ApplySavedDirectionalAttacks();
 
         // [Blocking] - damage reduction, stagger, and superior block.
 
         empoweredBlockRequired = GetFloat("EmpoweredBlockRequired", 0.0f) != 0.0f;
+
+        baseBlockDamageReduction = std::clamp(GetFloat("BaseBlockDamageReduction", 25.0f), 0.0f, 100.0f);
+
+        failedBlockDamageBonus = std::clamp(GetFloat("FailedBlockDamageBonus", 25.0f), 0.0f, 100.0f);
+
+        const auto lightSlow = GetFloat("LightBlockTimeSlowMagnitude", 0.0f);
+
+        const auto heavySlow = GetFloat("HeavyBlockTimeSlowMagnitude", 0.0f);
+
+        lightBlockTimeSlowMagnitude = std::isfinite(lightSlow) ? std::clamp(lightSlow, 0.0f, 1.0f) : 0.0f;
+
+        heavyBlockTimeSlowMagnitude = std::isfinite(heavySlow) ? std::clamp(heavySlow, 0.0f, 1.0f) : 0.0f;
 
         lightAttackReductionPerLevel = GetFloat("LightAttackReductionPerLevel", 1.0f);
 
@@ -627,14 +808,24 @@ namespace Settings {
         InputTrackingTuning::Set(tuning);
 
         // [AttackCancel] - in the same ForHonorBlocking.ini.
+
         auto& cancel = AttackCancel::GetConfig();
+
         cancel.enabled = ReadHudBool(kAttackCancelSection, "Enabled", cancel.enabled);
+        LoadCancelExtras(cancel);
+
         cancel.windowMs = std::clamp(
+
             ReadHudInt(kAttackCancelSection, "WindowMs", cancel.windowMs), 0, 1000);
+
         const float staminaCost = GetFloatInSection(
+
             kAttackCancelSection, "StaminaCost", cancel.staminaCost);
+
         cancel.staminaCost = std::isfinite(staminaCost)
+
             ? std::clamp(staminaCost, 0.0f, 100.0f)
+
             : AttackCancel::Config{}.staminaCost;
 
         // Player/NPC HUD settings are independent.
@@ -642,21 +833,35 @@ namespace Settings {
         LoadHudPlayer();
 
         LoadHudNpc();
+        auto& npcBlockingColor = NPCDirectionalBlock::GetBlockingColor();
+        npcBlockingColor = ReadHudColor("NPCDirectionalBlock", "BlockingColor", npcBlockingColor);
 
         // Player + NPC use the same head-height and horizontal center band.
+
         // Use fresh keys rather than interpreting the old TopConeDegrees as distance.
+
         const float savedTopHeadOffset = GetFloat("TopHeadHeightOffset", 0.0f);
+
         AttackTrackingMode::topHeadHeightOffset.store(
+
             std::isfinite(savedTopHeadOffset) ? std::clamp(savedTopHeadOffset, -100.0f, 100.0f) : 0.0f,
+
             std::memory_order_relaxed);
+
         const float savedTopCenter = GetFloat("TopCenterHalfWidth", 15.0f);
+
         AttackTrackingMode::topCenterHalfWidth.store(
+
             std::isfinite(savedTopCenter) ? std::clamp(savedTopCenter, 0.0f, 100.0f) : 15.0f,
+
             std::memory_order_relaxed);
 
         // Hand (default) or estimated visual weapon tip. Applies to both
+
         // player and NPC attack-direction tracking.
+
         AttackTrackingMode::useWeaponTip.store(
+
             ReadHudBool(kSection, "UseWeaponTipTracking", false), std::memory_order_relaxed);
 
         logger::info(
@@ -686,9 +891,13 @@ namespace Settings {
     }
 
     void ApplyRuntimeLogging() {
+
         if (const auto log = spdlog::default_logger()) {
+
             log->set_level(debugLogging ? spdlog::level::info : spdlog::level::off);
+
         }
+
     }
 
     // ============================================================================
@@ -699,11 +908,22 @@ namespace Settings {
 
     // ============================================================================
 
-    void Save() {
+    bool Save() {
+        saveSucceeded = true;
 
         // [Blocking] - damage reduction, stagger, and superior block.
 
         WriteFloat("EmpoweredBlockRequired", empoweredBlockRequired ? 1.0f : 0.0f);
+        WriteHudBool(kSection, "DirectionalAttacksEnabled", directionalAttacksEnabled);
+        ApplySavedDirectionalAttacks();
+
+        WriteFloat("BaseBlockDamageReduction", baseBlockDamageReduction);
+
+        WriteFloat("FailedBlockDamageBonus", failedBlockDamageBonus);
+
+        WriteFloat("LightBlockTimeSlowMagnitude", lightBlockTimeSlowMagnitude);
+
+        WriteFloat("HeavyBlockTimeSlowMagnitude", heavyBlockTimeSlowMagnitude);
 
         WriteFloat("LightAttackReductionPerLevel", lightAttackReductionPerLevel);
 
@@ -720,11 +940,17 @@ namespace Settings {
         WriteString("SuperiorBlockPerk", superiorBlockPerk);
 
         // Shared player/NPC Top thresholds (game units).
+
         WriteFloat("TopHeadHeightOffset", std::clamp(
+
             AttackTrackingMode::topHeadHeightOffset.load(std::memory_order_relaxed), -100.0f, 100.0f));
+
         WriteFloat("TopCenterHalfWidth", std::clamp(
+
             AttackTrackingMode::topCenterHalfWidth.load(std::memory_order_relaxed), 0.0f, 100.0f));
+
         WriteHudBool(kSection, "UseWeaponTipTracking",
+
                      AttackTrackingMode::useWeaponTip.load(std::memory_order_relaxed));
 
         // [Blocking] - stamina cost by weapon type.
@@ -780,19 +1006,30 @@ namespace Settings {
         WriteInputTrackingInt("NeutralDecayMs", tuning.neutralDecayMs);
 
         // [AttackCancel] - persist the module's own options.
+
         const auto& cancel = AttackCancel::GetConfig();
+
         WriteHudBool(kAttackCancelSection, "Enabled", cancel.enabled);
+        SaveCancelExtras(cancel);
+
         WriteHudInt(kAttackCancelSection, "WindowMs", std::clamp(cancel.windowMs, 0, 1000));
+
         WriteFloatInSection(kAttackCancelSection, "StaminaCost",
+
                             std::isfinite(cancel.staminaCost)
+
                                 ? std::clamp(cancel.staminaCost, 0.0f, 100.0f)
+
                                 : AttackCancel::Config{}.staminaCost);
 
         SaveHudPlayer();
 
         SaveHudNpc();
+        WriteHudColor("NPCDirectionalBlock", "BlockingColor", NPCDirectionalBlock::GetBlockingColor());
 
         ApplyRuntimeLogging();
+        return saveSucceeded;
+
     }
 
     // ============================================================================
@@ -808,6 +1045,16 @@ namespace Settings {
         // Blocking defaults.
 
         empoweredBlockRequired = false;
+        directionalAttacksEnabled = true;
+        ApplySavedDirectionalAttacks();
+
+        baseBlockDamageReduction = 25.0f;
+
+        failedBlockDamageBonus = 25.0f;
+
+        lightBlockTimeSlowMagnitude = 0.0f;
+
+        heavyBlockTimeSlowMagnitude = 0.0f;
 
         lightAttackReductionPerLevel = 1.0f;
 
@@ -858,8 +1105,11 @@ namespace Settings {
         PlayerUI = PlayerUISettings{};
 
         NPCUI = NPCUISettings{};
+
         AttackTrackingMode::topHeadHeightOffset.store(0.0f, std::memory_order_relaxed);
+
         AttackTrackingMode::topCenterHalfWidth.store(15.0f, std::memory_order_relaxed);
+
         AttackTrackingMode::useWeaponTip.store(false, std::memory_order_relaxed);
 
     }

@@ -12,7 +12,10 @@
     "rapidjson",
     "rsm-binary-io",
     "skse-mcp",
-    "spdlog",
+    {
+    "name": "spdlog",
+    "features": ["wchar"]
+    },
     "xbyak",
     "simpleini"
   ],

@@ -18,6 +18,7 @@
 #include "Prisma.h"
 #include "RE/S/ScriptEventSourceHolder.h"
 #include "Settings.h"
+#include "TDM_API.h"
 namespace {
     // ========================================================================
     // SHARED PLAYER/NPC ATTACK DIRECTION STATE
@@ -71,23 +72,28 @@ namespace {
         }
         return nullptr;
     }
+    // Player attack direction tracking is disabled in first person.
+    bool IsPlayerFirstPerson(RE::Actor* actor) {
+        if (!actor || !actor->IsPlayerRef()) return false;
+        const auto* camera = RE::PlayerCamera::GetSingleton();
+        return camera && camera->IsInFirstPerson();
+    }
     // Both player and NPC attacks use the defender's chest and local axes.
     RE::NiAVObject* GetTorsoNode(RE::Actor* actor);
     RE::NiAVObject* GetReferenceChestNode(RE::Actor* target) {
         auto* referenceRoot = target ? target->Get3D(false) : nullptr;
         auto* referenceChest = referenceRoot
-            ? FindFirstNode(referenceRoot, {"NPC Spine2 [Spn2]", "NPC Spine1 [Spn1]",
-                                            "NPC Spine [Spn0]", "Bip01 Spine2", "Bip01 Spine1"})
-            : nullptr;
+                                   ? FindFirstNode(referenceRoot, {"NPC Spine2 [Spn2]", "NPC Spine1 [Spn1]",
+                                                                   "NPC Spine [Spn0]", "Bip01 Spine2", "Bip01 Spine1"})
+                                   : nullptr;
         return referenceChest ? referenceChest : GetTorsoNode(target);
     }
     // Return the defender's head Z relative to their chest in defender-local space.
     std::optional<float> GetTargetHeadHeightAboveChest(RE::Actor* target) {
         auto* root = target ? target->Get3D(false) : nullptr;
         auto* chest = GetReferenceChestNode(target);
-        auto* head = root
-            ? FindFirstNode(root, {"NPC Head [Head]", "Bip01 Head", "NPC Neck [Neck]", "Bip01 Neck"})
-            : nullptr;
+        auto* head =
+            root ? FindFirstNode(root, {"NPC Head [Head]", "Bip01 Head", "NPC Neck [Neck]", "Bip01 Neck"}) : nullptr;
         if (!root || !chest || !head) return std::nullopt;
         const auto inverse = root->world.Invert();
         const RE::NiPoint3 localHead = inverse * head->world.translate;
@@ -95,7 +101,8 @@ namespace {
         const float headAboveChest = localHead.z - localChest.z;
         return std::isfinite(headAboveChest) ? std::optional<float>{headAboveChest} : std::nullopt;
     }
-    std::optional<RE::NiPoint3> GetHandPositionRelativeToReference(RE::Actor* attacker, RE::Actor* target, bool leftHand) {
+    std::optional<RE::NiPoint3> GetHandPositionRelativeToReference(RE::Actor* attacker, RE::Actor* target,
+                                                                   bool leftHand) {
         if (!attacker || !attacker->Is3DLoaded() || !target || !target->Is3DLoaded()) return std::nullopt;
         // Sample the attacker's hand in the defender's local frame.
         auto* attackingRoot = attacker->Get3D(false);
@@ -114,16 +121,14 @@ namespace {
             handNode = FindFirstNode(attackingRoot, {"NPC Spine2 [Spn2]", "NPC Spine1 [Spn1]", "NPC Spine [Spn0]"});
             if (!handNode) handNode = attackingRoot;
         } else {
-            handNode = leftHand
-                           ? FindFirstNode(attackingRoot, {"NPC L Hand [LHnd]", "NPC L Forearm [LLar]"})
-                           : FindFirstNode(attackingRoot, {"NPC R Hand [RHnd]", "NPC R Forearm [RLar]", "WEAPON"});
+            handNode = leftHand ? FindFirstNode(attackingRoot, {"NPC L Hand [LHnd]", "NPC L Forearm [LLar]"})
+                                : FindFirstNode(attackingRoot, {"NPC R Hand [RHnd]", "NPC R Forearm [RLar]", "WEAPON"});
         }
         if (!handNode) return std::nullopt;
         const auto inverse = referenceRoot->world.Invert();
         const RE::NiPoint3 localHand = inverse * handNode->world.translate;
         const RE::NiPoint3 localChest = inverse * referenceChest->world.translate;
-        return RE::NiPoint3{localHand.x - localChest.x, localHand.y - localChest.y,
-                            localHand.z - localChest.z};
+        return RE::NiPoint3{localHand.x - localChest.x, localHand.y - localChest.y, localHand.z - localChest.z};
     }
     // Precision uses the visual weapon model under WEAPON (right hand) or
     // SHIELD (left hand) to estimate weapon reach. Its collision tip offset is
@@ -158,8 +163,8 @@ namespace {
         auto* model = children[0].get();
         const auto& bound = model->worldBound;
         const float attachmentScale = std::fabs(attachment->world.scale);
-        if (!std::isfinite(bound.radius) || bound.radius <= 0.0f ||
-            !std::isfinite(attachmentScale) || attachmentScale < 0.001f) {
+        if (!std::isfinite(bound.radius) || bound.radius <= 0.0f || !std::isfinite(attachmentScale) ||
+            attachmentScale < 0.001f) {
             return std::nullopt;
         }
         const RE::NiPoint3 modelCenter = attachment->world.Invert() * bound.center;
@@ -167,9 +172,8 @@ namespace {
         const float length = std::fabs(modelCenter.y) + localRadius;
         // Invalid / uninitialized bounds should never override hand tracking.
         // The generous upper bound also excludes wildly incorrect model data.
-        if (!std::isfinite(modelCenter.x) || !std::isfinite(modelCenter.y) ||
-            !std::isfinite(modelCenter.z) || !std::isfinite(length) ||
-            length < 2.0f || length > 500.0f) {
+        if (!std::isfinite(modelCenter.x) || !std::isfinite(modelCenter.y) || !std::isfinite(modelCenter.z) ||
+            !std::isfinite(length) || length < 2.0f || length > 500.0f) {
             return std::nullopt;
         }
         const RE::NiPoint3 worldTip = attachment->world * RE::NiPoint3{0.0f, length, 0.0f};
@@ -182,7 +186,8 @@ namespace {
         RE::NiPoint3 relativePosition;
         bool usedWeaponTip{false};
     };
-    std::optional<AttackPositionSample> GetTrackedPositionRelativeToReference(RE::Actor* attacker, RE::Actor* target, bool leftHand) {
+    std::optional<AttackPositionSample> GetTrackedPositionRelativeToReference(RE::Actor* attacker, RE::Actor* target,
+                                                                              bool leftHand) {
         // Mode is only sampled when an indicator/swing event requests a direction.
         // No continuous tracking or repeated model traversal while Hand is selected.
         if (AttackTrackingMode::useWeaponTip.load(std::memory_order_relaxed)) {
@@ -193,13 +198,9 @@ namespace {
                     const auto inverse = referenceRoot->world.Invert();
                     const auto localTip = inverse * tip->worldPosition;
                     const auto localChest = inverse * referenceChest->world.translate;
-                    const RE::NiPoint3 relativeTip{
-                        localTip.x - localChest.x,
-                        localTip.y - localChest.y,
-                        localTip.z - localChest.z
-                    };
-                    if (std::isfinite(relativeTip.x) && std::isfinite(relativeTip.y) &&
-                        std::isfinite(relativeTip.z)) {
+                    const RE::NiPoint3 relativeTip{localTip.x - localChest.x, localTip.y - localChest.y,
+                                                   localTip.z - localChest.z};
+                    if (std::isfinite(relativeTip.x) && std::isfinite(relativeTip.y) && std::isfinite(relativeTip.z)) {
                         return AttackPositionSample{relativeTip, true};
                     }
                 }
@@ -216,15 +217,13 @@ namespace {
     //   2. Sample X must be inside the center band around the defender's chest.
     // A high off-center hit is therefore still Right/Left. No cone-angle math.
     // Both Hand and Weapon Tip mode use this exact classifier.
-    int ClassifyTrackedPosition(const RE::NiPoint3& relativePosition,
-                                const std::optional<float>& headHeightAboveChest,
+    int ClassifyTrackedPosition(const RE::NiPoint3& relativePosition, const std::optional<float>& headHeightAboveChest,
                                 bool leftHand) {
-        const float heightOffset = std::clamp(
-            AttackTrackingMode::topHeadHeightOffset.load(std::memory_order_relaxed), -100.0f, 100.0f);
-        const float centerHalfWidth = std::clamp(
-            AttackTrackingMode::topCenterHalfWidth.load(std::memory_order_relaxed), 0.0f, 100.0f);
-        if (headHeightAboveChest &&
-            relativePosition.z > (*headHeightAboveChest + heightOffset) &&
+        const float heightOffset =
+            std::clamp(AttackTrackingMode::topHeadHeightOffset.load(std::memory_order_relaxed), -100.0f, 100.0f);
+        const float centerHalfWidth =
+            std::clamp(AttackTrackingMode::topCenterHalfWidth.load(std::memory_order_relaxed), 0.0f, 100.0f);
+        if (headHeightAboveChest && relativePosition.z > (*headHeightAboveChest + heightOffset) &&
             std::abs(relativePosition.x) <= centerHalfWidth) {
             return 1;  // Top
         }
@@ -237,8 +236,7 @@ namespace {
     // Preserve the original player-relative UI orientation, independent of
     // defender-relative AttackDirectionFHB used for gameplay.
     int ClassifyPlayerIndicatorPosition(const RE::NiPoint3& relativePosition,
-                                        const std::optional<float>& headHeightAboveChest,
-                                        bool leftHand) {
+                                        const std::optional<float>& headHeightAboveChest, bool leftHand) {
         const int direction = ClassifyTrackedPosition(relativePosition, headHeightAboveChest, leftHand);
         // Top and centered-hand fallback match the original player classifier.
         // The player HUD's off-center left/right mapping was the reverse of the
@@ -257,11 +255,6 @@ namespace {
     // ========================================================================
     // HUD PROJECTION - reused from the original Honor Combat warning pipeline
     // ========================================================================
-    bool HasPlayerAsCombatTarget(RE::Actor* attacker, RE::PlayerCharacter* player) {
-        if (!attacker || !player) return false;
-        const auto target = attacker->GetActorRuntimeData().currentCombatTarget.get();
-        return target && target.get() == player;
-    }
     RE::NiAVObject* GetTorsoNode(RE::Actor* actor) {
         auto* root = actor ? actor->Get3D(false) : nullptr;
         if (!root) return nullptr;
@@ -306,14 +299,11 @@ namespace {
         }
         SKSE::log::info("[HUD] npc={:08X} {} dir={}", actor->GetFormID(), outcome, direction);
     }
-    void AppendWarning(RE::Actor* actor, RE::PlayerCharacter* player, float resolutionScale,
+    void AppendWarning(RE::Actor* actor, float resolutionScale,
                        std::vector<AttackWarningVisual>& warnings) {
         if (!actor || actor->IsPlayerRef() || actor->IsDead() || actor->IsDisabled()) return;
-        // Same combat/target gate as before; only its rejection is now observable.
-        if (!actor->IsInCombat() || !HasPlayerAsCombatTarget(actor, player)) {
-            std::int32_t debugDirection = 0;
-            if (actor->GetGraphVariableInt(kAttackDirectionVariable, debugDirection) && debugDirection != 0)
-                LogNpcHudDecision(actor, "REJECTED_COMBAT_TARGET", debugDirection);
+        // The TDM target selects the HUD actor; combat state remains required.
+        if (!actor->IsInCombat()) {
             return;
         }
         // NPC defensive animation states belong to the NPC, not the current
@@ -334,12 +324,40 @@ namespace {
         // This stays valid even if the NPC animation graph lacks NPCBlockDirectionFHB.
         const std::int32_t blockDirection = NPCDirectionalBlock::GetDirection(actor);
         bool graphBlocking = false;
+        bool blockHit = false;
+        bool graphBashing = false;
+        bool graphStaggering = false;
+        bool maxsuGuardBroken = false;
+        std::int32_t wantBlock = 0;
+        std::int32_t fhbGuardBroken = 0;
         actor->GetGraphVariableBool("IsBlocking", graphBlocking);
-        const bool blocking = actor->IsBlocking() || graphBlocking || blockDirection != 0;
+        const bool validBlockHit = actor->GetGraphVariableBool("IsBlockHit", blockHit) && blockHit;
+        const bool hasMaxsuGuardState = actor->GetGraphVariableBool("Maxsu_IsGuardBreak", maxsuGuardBroken);
+        actor->GetGraphVariableInt("GuardBrokenFHB", fhbGuardBroken);
+        const bool guardBroken = (hasMaxsuGuardState && maxsuGuardBroken) || fhbGuardBroken != 0;
+
+        // Only ordinary blocking drives the outline, as on the player HUD.
+        const bool actualBlocking = !guardBroken && (actor->IsBlocking() || graphBlocking);
+        const bool reactionVisual = validBlockHit && !guardBroken;
+        bool heldGuardVisual = false;
+        if (hasMaxsuGuardState && !guardBroken) {
+            // Read guard intent for visibility only during Maxsu transition gaps.
+            // Do not alter NPC guard intelligence or suppress attack indicators.
+            actor->GetGraphVariableBool("IsBashing", graphBashing);
+            actor->GetGraphVariableBool("IsStaggering", graphStaggering);
+            actor->GetGraphVariableInt("iWantBlock", wantBlock);
+            const auto* actorState = actor->AsActorState();
+            heldGuardVisual = actorState && actorState->IsWeaponDrawn() &&
+                actorState->GetAttackState() == RE::ATTACK_STATE_ENUM::kNone &&
+                !graphStaggering && !graphBashing &&
+                (wantBlock == 1 || actorState->actorState2.wantBlocking);
+        }
+        const bool guardVisible = actualBlocking || reactionVisual || heldGuardVisual ||
+                                  guardBroken || blockDirection != 0;
         std::int32_t rawDirection = 0;
         const bool graphRead = actor->GetGraphVariableInt(kAttackDirectionVariable, rawDirection);
         if (!graphRead || rawDirection < 0 || rawDirection > 3) {
-            if (!specialVisual && !blocking) {
+            if (!specialVisual && !guardVisible) {
                 bool trackedWarning = false;
                 {
                     std::scoped_lock lock(g_attackDirectionsMutex);
@@ -351,7 +369,7 @@ namespace {
             // An NPC doesn't require a defensive direction graph variable.
             rawDirection = 0;
         }
-        if (rawDirection == 0 && !specialVisual && !blocking && !Settings::NPCUI.alwaysShowInCombat) {
+        if (rawDirection == 0 && !specialVisual && !guardVisible && !Settings::NPCUI.alwaysShowInCombat) {
             bool trackedWarning = false;
             {
                 std::scoped_lock lock(g_attackDirectionsMutex);
@@ -386,7 +404,7 @@ namespace {
         visual.parryWindow = parryWindow == 1;
         visual.parrySuccess = parrySuccess == 1;
         visual.blockDirection = blockDirection;
-        visual.blocking = blocking;
+        visual.blocking = actualBlocking;
         warnings.push_back(visual);
         if (rawDirection != 0) LogNpcHudDecision(actor, "EMITTED_TO_PRISMA", rawDirection);
     }
@@ -427,6 +445,17 @@ void AttackPosition::ResolveAttackDirection(RE::Actor* a_actor, bool a_leftHand)
     if (!a_actor) {
         return;
     }
+    if (IsPlayerFirstPerson(a_actor)) {
+        ResetAttackDirection(a_actor);
+        std::int32_t direction = 0;
+        if (a_actor->GetGraphVariableInt(kAttackDirectionVariable, direction) && direction != 0) {
+            a_actor->SetGraphVariableInt(kAttackDirectionVariable, 0);
+        }
+        if (a_actor->GetGraphVariableInt(kPlayerAttackIndicatorVariable, direction) && direction != 0) {
+            a_actor->SetGraphVariableInt(kPlayerAttackIndicatorVariable, 0);
+        }
+        return;
+    }
     const auto actorID = a_actor->GetFormID();
     // All-block and unblockable animations have their own HUD states. Never
     // assign a normal attack-direction indicator while either is active.
@@ -462,8 +491,8 @@ void AttackPosition::ResolveAttackDirection(RE::Actor* a_actor, bool a_leftHand)
         if (shouldResolveIndicator) {
             if (const auto indicatorSample = GetTrackedPositionRelativeToReference(a_actor, a_actor, a_leftHand)) {
                 const auto playerHeadHeight = GetTargetHeadHeightAboveChest(a_actor);
-                const int indicatorDirection = ClassifyPlayerIndicatorPosition(
-                    indicatorSample->relativePosition, playerHeadHeight, a_leftHand);
+                const int indicatorDirection =
+                    ClassifyPlayerIndicatorPosition(indicatorSample->relativePosition, playerHeadHeight, a_leftHand);
                 bool commitIndicator = false;
                 {
                     std::scoped_lock lock(g_attackDirectionsMutex);
@@ -473,10 +502,11 @@ void AttackPosition::ResolveAttackDirection(RE::Actor* a_actor, bool a_leftHand)
                     }
                 }
                 if (commitIndicator) {
-                    const bool updated = a_actor->SetGraphVariableInt(kPlayerAttackIndicatorVariable, indicatorDirection);
-                    SKSE::log::debug(
-                        "[Player Attack Indicator] direction={} source={} graphUpdated={}",
-                        indicatorDirection, indicatorSample->usedWeaponTip ? "weapon-tip" : "hand", updated);
+                    const bool updated =
+                        a_actor->SetGraphVariableInt(kPlayerAttackIndicatorVariable, indicatorDirection);
+                    SKSE::log::debug("[Player Attack Indicator] direction={} source={} graphUpdated={}",
+                                     indicatorDirection, indicatorSample->usedWeaponTip ? "weapon-tip" : "hand",
+                                     updated);
                 }
             }
         }
@@ -500,8 +530,7 @@ void AttackPosition::ResolveAttackDirection(RE::Actor* a_actor, bool a_leftHand)
     }
     const auto sample = GetTrackedPositionRelativeToReference(a_actor, target, a_leftHand);
     if (!sample) {
-        SKSE::log::debug("[DIR] tracking unavailable actor={:08X} hand={}",
-                         actorID, a_leftHand ? "L" : "R");
+        SKSE::log::debug("[DIR] tracking unavailable actor={:08X} hand={}", actorID, a_leftHand ? "L" : "R");
         return;
     }
     const auto headHeightAboveChest = GetTargetHeadHeightAboveChest(target);
@@ -517,9 +546,8 @@ void AttackPosition::ResolveAttackDirection(RE::Actor* a_actor, bool a_leftHand)
     }
     const bool graphUpdated = a_actor->SetGraphVariableInt(kAttackDirectionVariable, direction);
     if (Settings::debugLogging) {
-        SKSE::log::info("[DIR] {} {:08X}->{:08X} hand={} dir={} graph={}",
-                        a_actor->IsPlayerRef() ? "P" : "N", actorID, target->GetFormID(),
-                        a_leftHand ? "L" : "R", direction, graphUpdated);
+        SKSE::log::info("[DIR] {} {:08X}->{:08X} hand={} dir={} graph={}", a_actor->IsPlayerRef() ? "P" : "N", actorID,
+                        target->GetFormID(), a_leftHand ? "L" : "R", direction, graphUpdated);
     }
 }
 RE::BSEventNotifyControl AttackPosition::NpcCycleSink::ProcessEvent(const RE::BSAnimationGraphEvent* a_event,
@@ -556,12 +584,11 @@ RE::BSEventNotifyControl AttackPosition::NpcCycleSink::ProcessEvent(const RE::BS
         }
         // Event-driven NPC guard behavior: player attack cue and NPC movement cues.
         // No additional animation sink, update hook, or per-frame random rolls.
-        if (actor->IsPlayerRef() && eventName == "prehitframe") {
+        if (actor->IsPlayerRef() && !IsPlayerFirstPerson(actor) && eventName == "prehitframe") {
             NPCDirectionalBlock::OnPlayerPreHitFrame(actor);
         } else if (!actor->IsPlayerRef() &&
-                   (eventName == "footleft" || eventName == "footright" ||
-                    eventName == "footsprintleft" || eventName == "footsprintright" ||
-                    eventName == "footstep")) {
+                   (eventName == "footleft" || eventName == "footright" || eventName == "footsprintleft" ||
+                    eventName == "footsprintright" || eventName == "footstep")) {
             // Footstep annotations are delivered by the actor's existing graph sink.
             NPCDirectionalBlock::OnFootstep(actor);
         }
@@ -574,24 +601,20 @@ RE::BSEventNotifyControl AttackPosition::NpcCycleSink::ProcessEvent(const RE::BS
             // The first indicator or weapon swing chooses the direction.
             // ResolveAttackDirection keeps it locked until an attack reset.
             const bool leftHand = eventName.find("weaponleftswing") != std::string::npos;
-
             bool previousSwing = false;
             {
                 std::scoped_lock lock(g_attackDirectionsMutex);
                 previousSwing = !g_swingStarted.insert(actor->GetFormID()).second;
             }
-
             if (previousSwing) {
                 AttackPosition::GetSingleton()->ResetAttackDirection(actor);
-
                 std::scoped_lock lock(g_attackDirectionsMutex);
                 g_swingStarted.insert(actor->GetFormID());
             }
-
             AttackPosition::GetSingleton()->ResolveAttackDirection(actor, leftHand);
             // Read AttackDirectionFHB only after the player swing has resolved.
             // NPC guard reactions are event-driven and obey their own cooldown.
-            if (actor->IsPlayerRef()) NPCDirectionalBlock::OnPlayerWeaponSwing(actor);
+            if (actor->IsPlayerRef() && !IsPlayerFirstPerson(actor)) NPCDirectionalBlock::OnPlayerWeaponSwing(actor);
         } else if (eventName == "blockstartout" || eventName == "blockstart") {
             AttackPosition::GetSingleton()->ResetAttackDirection(actor);
             if (!actor->IsPlayerRef()) NPCDirectionalBlock::OnBlockStart(actor);
@@ -690,191 +713,219 @@ void AttackPosition::UnregisterSink(RE::Actor* a_actor) {
     }
 }
 void AttackPosition::RegisterSinksForExistingCombatants() {
-        auto* processLists = RE::ProcessLists::GetSingleton();
-        if (!processLists) return;
-        for (auto& actorHandle : processLists->highActorHandles) {
-            auto actorPtr = actorHandle.get();
-            auto* actor = actorPtr.get();
-            if (actor && !actor->IsPlayerRef() && actor->IsInCombat()) RegisterSink(actor);
-        }
+    auto* processLists = RE::ProcessLists::GetSingleton();
+    if (!processLists) return;
+    for (auto& actorHandle : processLists->highActorHandles) {
+        auto actorPtr = actorHandle.get();
+        auto* actor = actorPtr.get();
+        if (actor && !actor->IsPlayerRef() && actor->IsInCombat()) RegisterSink(actor);
     }
-    RE::BSEventNotifyControl AttackPosition::PC3DLoadEventHandler::ProcessEvent(
-        const RE::TESObjectLoadedEvent* a_event, RE::BSTEventSource<RE::TESObjectLoadedEvent>*) {
-        if (!a_event) return RE::BSEventNotifyControl::kContinue;
-        auto* form = RE::TESForm::LookupByID(a_event->formID);
+}
+RE::BSEventNotifyControl AttackPosition::PC3DLoadEventHandler::ProcessEvent(
+    const RE::TESObjectLoadedEvent* a_event, RE::BSTEventSource<RE::TESObjectLoadedEvent>*) {
+    if (!a_event) return RE::BSEventNotifyControl::kContinue;
+    auto* form = RE::TESForm::LookupByID(a_event->formID);
+    auto* actor = form ? form->As<RE::Actor>() : nullptr;
+    if (!actor || actor->IsPlayerRef()) return RE::BSEventNotifyControl::kContinue;
+    if (a_event->loaded) {
+        // The graph may not exist until shortly after TESObjectLoadedEvent.
+        // Queue a bounded retry checked by the already-installed update hook.
+        if (actor->IsInCombat()) QueueRegistration(actor);
+    } else {
+        // Clear transient state before the actor's next 3D load.
+        AttackPosition::GetSingleton()->ResetAttackDirection(actor);
+        AttackPosition::GetSingleton()->UnregisterSink(actor);
+    }
+    return RE::BSEventNotifyControl::kContinue;
+}
+AttackPosition::PC3DLoadEventHandler* AttackPosition::PC3DLoadEventHandler::GetSingleton() {
+    static PC3DLoadEventHandler singleton;
+    return std::addressof(singleton);
+}
+// ============================================================================
+// REGISTRATION AND HUD UPDATE - called from the existing plugin lifecycle/hook
+// ============================================================================
+void AttackPosition::Initialize() {
+    auto* sources = RE::ScriptEventSourceHolder::GetSingleton();
+    if (!sources) {
+        SKSE::log::warn("[NPC Attack Direction] Event sources unavailable");
+        return;
+    }
+    if (!npcCombatRegistered_) {
+        sources->AddEventSink(NpcCombatTracker::GetSingleton());
+        npcCombatRegistered_ = true;
+    }
+    if (!npcLoadRegistered_) {
+        sources->AddEventSink(PC3DLoadEventHandler::GetSingleton());
+        npcLoadRegistered_ = true;
+    }
+    RegisterSinksForExistingCombatants();
+    if (auto* player = RE::PlayerCharacter::GetSingleton()) RegisterSink(player);
+    SKSE::log::info("[Attack Direction] Initialized (player + NPC event tracking)");
+}
+void AttackPosition::OnGameLoaded() {
+    // When reloading a save in the same process, detach any old sinks before
+    // forgetting their IDs. Otherwise re-registration may be rejected as a
+    // duplicate and the new graph will never send indicator events.
+    // A new save/new game can replace the player's animation graph.
+    // Detach from the previous graph before attaching to the new one.
+    if (g_playerSinkRegistered) {
+        if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+            ResetAttackDirection(player);
+            if (player->Is3DLoaded()) player->RemoveAnimationGraphEventSink(NpcCycleSink::GetSingleton());
+        }
+        g_playerSinkRegistered = false;
+    }
+    std::vector<RE::FormID> previousTracked;
+    {
+        std::scoped_lock lock(g_trackedNPCsMutex);
+        previousTracked.assign(g_trackedNPCs.begin(), g_trackedNPCs.end());
+    }
+    for (const auto id : previousTracked) {
+        auto* form = RE::TESForm::LookupByID(id);
         auto* actor = form ? form->As<RE::Actor>() : nullptr;
-        if (!actor || actor->IsPlayerRef()) return RE::BSEventNotifyControl::kContinue;
-        if (a_event->loaded) {
-            // The graph may not exist until shortly after TESObjectLoadedEvent.
-            // Queue a bounded retry checked by the already-installed update hook.
-            if (actor->IsInCombat()) QueueRegistration(actor);
-        } else {
-            // Clear transient state before the actor's next 3D load.
-            AttackPosition::GetSingleton()->ResetAttackDirection(actor);
-            AttackPosition::GetSingleton()->UnregisterSink(actor);
+        if (actor && actor->Is3DLoaded()) {
+            NPCDirectionalBlock::OnBlockEnd(actor);
+            actor->RemoveAnimationGraphEventSink(NpcCycleSink::GetSingleton());
         }
-        return RE::BSEventNotifyControl::kContinue;
     }
-    AttackPosition::PC3DLoadEventHandler* AttackPosition::PC3DLoadEventHandler::GetSingleton() {
-        static PC3DLoadEventHandler singleton;
-        return std::addressof(singleton);
+    {
+        std::scoped_lock lock(g_attackDirectionsMutex);
+        g_attackDirections.clear();
+        g_activeWarnings.clear();
+        g_indicatorDirectionLocked.clear();
+        g_playerIndicatorDirectionLocked = false;
+        g_swingStarted.clear();
     }
-    // ============================================================================
-    // REGISTRATION AND HUD UPDATE - called from the existing plugin lifecycle/hook
-    // ============================================================================
-    void AttackPosition::Initialize() {
-        auto* sources = RE::ScriptEventSourceHolder::GetSingleton();
-        if (!sources) {
-            SKSE::log::warn("[NPC Attack Direction] Event sources unavailable");
-            return;
-        }
-        if (!npcCombatRegistered_) {
-            sources->AddEventSink(NpcCombatTracker::GetSingleton());
-            npcCombatRegistered_ = true;
-        }
-        if (!npcLoadRegistered_) {
-            sources->AddEventSink(PC3DLoadEventHandler::GetSingleton());
-            npcLoadRegistered_ = true;
-        }
-        RegisterSinksForExistingCombatants();
+    {
+        std::scoped_lock lock(g_trackedNPCsMutex);
+        g_trackedNPCs.clear();
+        g_pendingRegistrations.clear();
+    }
+    Prisma::UpdateAttackWarnings({});
+    NPCDirectionalBlock::Reset();
+    RegisterSinksForExistingCombatants();
+    if (auto* player = RE::PlayerCharacter::GetSingleton()) RegisterSink(player);
+}
+void AttackPosition::UpdateHUD() {
+    // Clear any tracked player attack when switching to first person mid-swing.
+    if (auto* player = RE::PlayerCharacter::GetSingleton(); IsPlayerFirstPerson(player)) {
+        ResetAttackDirection(player);
+    }
+    // Player sink installation is independent of NPC combat status.
+    // Retry through the existing update until the player's graph is loaded.
+    if (!g_playerSinkRegistered) {
         if (auto* player = RE::PlayerCharacter::GetSingleton()) RegisterSink(player);
-        SKSE::log::info("[Attack Direction] Initialized (player + NPC event tracking)");
     }
-    void AttackPosition::OnGameLoaded() {
-        // When reloading a save in the same process, detach any old sinks before
-        // forgetting their IDs. Otherwise re-registration may be rejected as a
-        // duplicate and the new graph will never send indicator events.
-        // A new save/new game can replace the player's animation graph.
-        // Detach from the previous graph before attaching to the new one.
-        if (g_playerSinkRegistered) {
-            if (auto* player = RE::PlayerCharacter::GetSingleton()) {
-                ResetAttackDirection(player);
-                if (player->Is3DLoaded()) player->RemoveAnimationGraphEventSink(NpcCycleSink::GetSingleton());
+    // Retry only NPCs whose animation graph was unavailable during load.
+    // This uses the existing player update, not a dispatcher or separate hook.
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<RE::ActorHandle> readyToTry;
+    {
+        std::scoped_lock lock(g_trackedNPCsMutex);
+        for (auto it = g_pendingRegistrations.begin(); it != g_pendingRegistrations.end();) {
+            if (now < it->second.nextAttempt) {
+                ++it;
+                continue;
             }
-            g_playerSinkRegistered = false;
+            if (it->second.attempts >= kMaxRegisterAttempts) {
+                SKSE::log::warn("[NPC Attack Direction] Registration retry exhausted for {:08X}", it->first);
+                it = g_pendingRegistrations.erase(it);
+                continue;
+            }
+            readyToTry.push_back(it->second.actor);
+            ++it->second.attempts;
+            it->second.nextAttempt = now + kRetryInterval;
+            ++it;
         }
-        std::vector<RE::FormID> previousTracked;
-        {
-            std::scoped_lock lock(g_trackedNPCsMutex);
-            previousTracked.assign(g_trackedNPCs.begin(), g_trackedNPCs.end());
-        }
-        for (const auto id : previousTracked) {
-            auto* form = RE::TESForm::LookupByID(id);
-            auto* actor = form ? form->As<RE::Actor>() : nullptr;
-            if (actor && actor->Is3DLoaded()) {
-                NPCDirectionalBlock::OnBlockEnd(actor);
-                actor->RemoveAnimationGraphEventSink(NpcCycleSink::GetSingleton());
+    }
+    for (const auto& handle : readyToTry) {
+        auto actorPtr = handle.get();
+        auto* actor = actorPtr.get();
+        if (actor && actor->IsInCombat()) RegisterSink(actor);
+    }
+    // NPC blocking intelligence runs through the existing update hook,
+    // regardless of whether the NPC HUD is enabled.
+    if (auto* processLists = RE::ProcessLists::GetSingleton()) {
+        for (auto& handle : processLists->highActorHandles) {
+            auto actorPtr = handle.get();
+            auto* npc = actorPtr.get();
+            if (npc && !npc->IsPlayerRef()) {
+                NPCDirectionalBlock::Update(npc);
             }
         }
-        {
-            std::scoped_lock lock(g_attackDirectionsMutex);
-            g_attackDirections.clear();
-            g_activeWarnings.clear();
-            g_indicatorDirectionLocked.clear();
-            g_playerIndicatorDirectionLocked = false;
-            g_swingStarted.clear();
+    }
+    // NPC HUD - display only the current TDM locked target.
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    auto* ui = RE::UI::GetSingleton();
+    if (!Settings::NPCUI.enabled || !player || player->IsDead() || (ui && ui->GameIsPaused())) {
+        Prisma::UpdateAttackWarnings({});
+        return;
+    }
+    // Request only the V1 interface: both target queries are available there.
+    // Retry at most once per second if TDM is missing or not ready.
+    static TDM_API::IVTDM1* tdmAPI = nullptr;
+    static auto nextAPIRequest = std::chrono::steady_clock::time_point{};
+    static auto nextDebugLog = std::chrono::steady_clock::time_point{};
+    const bool logHUD = Settings::debugLogging && now >= nextDebugLog;
+    if (logHUD) {
+        nextDebugLog = now + std::chrono::seconds(1);
+    }
+
+    if (!tdmAPI && now >= nextAPIRequest) {
+        nextAPIRequest = now + std::chrono::seconds(1);
+        if (const auto module = GetModuleHandleA("TrueDirectionalMovement.dll")) {
+            const auto request = reinterpret_cast<TDM_API::_RequestPluginAPI>(
+                GetProcAddress(module, "RequestPluginAPI"));
+            if (request) {
+                tdmAPI = static_cast<TDM_API::IVTDM1*>(request(TDM_API::InterfaceVersion::V1));
+            }
+            if (logHUD && !tdmAPI) {
+                SKSE::log::warn("[NPC HUD] TDM loaded; export={} V1 API unavailable", request != nullptr);
+            }
+        } else if (logHUD) {
+            SKSE::log::warn("[NPC HUD] TrueDirectionalMovement.dll not loaded");
         }
-        {
-            std::scoped_lock lock(g_trackedNPCsMutex);
-            g_trackedNPCs.clear();
-            g_pendingRegistrations.clear();
+    }
+
+    if (!tdmAPI) {
+        if (logHUD) {
+            SKSE::log::warn("[NPC HUD] TDM API unavailable");
         }
         Prisma::UpdateAttackWarnings({});
-        NPCDirectionalBlock::Reset();
-        RegisterSinksForExistingCombatants();
-        if (auto* player = RE::PlayerCharacter::GetSingleton()) RegisterSink(player);
+        return;
     }
-    void AttackPosition::UpdateHUD() {
-        // Player sink installation is independent of NPC combat status.
-        // Retry through the existing update until the player's graph is loaded.
-        if (!g_playerSinkRegistered) {
-            if (auto* player = RE::PlayerCharacter::GetSingleton()) RegisterSink(player);
-        }
-        // Retry only NPCs whose animation graph was unavailable during load.
-        // This uses the existing player update, not a dispatcher or separate hook.
-        const auto now = std::chrono::steady_clock::now();
-        std::vector<RE::ActorHandle> readyToTry;
-        {
-            std::scoped_lock lock(g_trackedNPCsMutex);
-            for (auto it = g_pendingRegistrations.begin(); it != g_pendingRegistrations.end();) {
-                if (now < it->second.nextAttempt) {
-                    ++it;
-                    continue;
-                }
-                if (it->second.attempts >= kMaxRegisterAttempts) {
-                    SKSE::log::warn("[NPC Attack Direction] Registration retry exhausted for {:08X}", it->first);
-                    it = g_pendingRegistrations.erase(it);
-                    continue;
-                }
-                readyToTry.push_back(it->second.actor);
-                ++it->second.attempts;
-                it->second.nextAttempt = now + kRetryInterval;
-                ++it;
-            }
-        }
-        for (const auto& handle : readyToTry) {
-            auto actorPtr = handle.get();
-            auto* actor = actorPtr.get();
-            if (actor && actor->IsInCombat()) RegisterSink(actor);
-        }
-        // NPC blocking intelligence runs through the existing update hook,
-        // regardless of whether the NPC HUD is enabled.
-        if (auto* processLists = RE::ProcessLists::GetSingleton()) {
-            for (auto& handle : processLists->highActorHandles) {
-                auto actorPtr = handle.get();
-                auto* npc = actorPtr.get();
-                if (npc && !npc->IsPlayerRef()) {
-                    NPCDirectionalBlock::Update(npc);
-                }
-            }
-        }
-        // No NPC GUI can be derived directly from a JavaScript animation graph.
-        // Read each actor's graph direction in C++, then send visual state to Prisma.
-        auto* player = RE::PlayerCharacter::GetSingleton();
-        auto* ui = RE::UI::GetSingleton();
-        if (!Settings::NPCUI.enabled || !player || player->IsDead() || (ui && ui->GameIsPaused())) {
-            Prisma::UpdateAttackWarnings({});
-            return;
-        }
-        std::vector<AttackWarningVisual> visuals;
-        const float resolutionScale = GetResolutionScale();
-        if (Settings::NPCUI.alwaysShowInCombat) {
-            if (auto* lists = RE::ProcessLists::GetSingleton()) {
-                for (auto& handle : lists->highActorHandles) {
-                    auto actorPtr = handle.get();
-                    AppendWarning(actorPtr.get(), player, resolutionScale, visuals);
-                }
-            }
-        } else {
-            std::vector<RE::ActorHandle> activeActors;
-            {
-                std::scoped_lock lock(g_attackDirectionsMutex);
-                activeActors.reserve(g_activeWarnings.size());
-                for (const auto& [id, handle] : g_activeWarnings) activeActors.push_back(handle);
-            }
-            // The existing active-warning map only contains attacking NPCs.
-            // Also inspect already-tracked combatants so all-block/parries appear
-            // even when the NPC has no attack-direction indicator.
-            std::vector<RE::FormID> trackedNPCs;
-            {
-                std::scoped_lock lock(g_trackedNPCsMutex);
-                trackedNPCs.assign(g_trackedNPCs.begin(), g_trackedNPCs.end());
-            }
-            std::unordered_set<RE::FormID> visited;
-            for (const auto& handle : activeActors) {
-                auto actorPtr = handle.get();
-                auto* actor = actorPtr.get();
-                if (actor && visited.insert(actor->GetFormID()).second)
-                    AppendWarning(actor, player, resolutionScale, visuals);
-            }
-            for (const auto id : trackedNPCs) {
-                if (!visited.insert(id).second) continue;
-                auto* form = RE::TESForm::LookupByID(id);
-                auto* actor = form ? form->As<RE::Actor>() : nullptr;
-                if (actor && actor->Is3DLoaded()) AppendWarning(actor, player, resolutionScale, visuals);
-            }
-        }
-        std::ranges::sort(visuals, {}, &AttackWarningVisual::id);
-        if (visuals.size() > 32) visuals.resize(32);
-        Prisma::UpdateAttackWarnings(visuals);
+
+    // Diagnostic: use the current target handle directly. Record the lock
+    // state separately to determine whether it was rejecting valid targets.
+    const bool locked = tdmAPI->GetTargetLockState();
+    const auto targetHandle = tdmAPI->GetCurrentTarget();
+    const auto targetPtr = targetHandle.get();
+    auto* target = targetPtr.get();
+
+    if (logHUD) {
+        SKSE::log::info("[NPC HUD] Locked={} Target={:08X}",
+                        locked, target ? target->GetFormID() : 0);
     }
+
+    if (!target || target == player || target->IsDead() ||
+        target->IsDisabled() || !target->Is3DLoaded()) {
+        if (logHUD && target) {
+            SKSE::log::info("[NPC HUD] Rejected target: Player={} Dead={} Disabled={} Loaded={}",
+                            target == player, target->IsDead(), target->IsDisabled(), target->Is3DLoaded());
+        }
+        Prisma::UpdateAttackWarnings({});
+        return;
+    }
+
+    std::vector<AttackWarningVisual> visuals;
+    visuals.reserve(1);
+    AppendWarning(target, GetResolutionScale(), visuals);
+
+    if (logHUD) {
+        SKSE::log::info("[NPC HUD] Target={:08X} Combat={} Visuals={}",
+                        target->GetFormID(), target->IsInCombat(), visuals.size());
+    }
+
+    Prisma::UpdateAttackWarnings(visuals);
+}

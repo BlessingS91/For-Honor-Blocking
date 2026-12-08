@@ -1,6 +1,7 @@
 #include "InputTracking.h"
 
 #include <SKSEMenuFramework.h>
+#include "Menu.h"
 
 #include <algorithm>
 #include <atomic>
@@ -805,31 +806,31 @@ namespace InputTrackingTuning {
 
         ui::Text("Mouse");
 
-        changed |= ui::SliderFloat("Mouse Sensitivity", &tuning.mouseSensitivity, 0.01f, 5.0f, "%.2f");
+        changed |= FHBMenu::SliderFloat("Mouse Sensitivity", &tuning.mouseSensitivity, 0.01f, 5.0f, "Multiplier on mouse movement used for directional input. Higher values react to smaller movement.");
 
-        changed |= ui::SliderFloat("Mouse Deadzone", &tuning.mouseDeadzone, 0.0f, 150.0f, "%.1f");
+        changed |= FHBMenu::SliderFloat("Mouse Deadzone", &tuning.mouseDeadzone, 0.0f, 150.0f, "Minimum accumulated mouse movement required to select a direction. Higher values reduce accidental switches.");
 
         ui::Separator();
 
         ui::Text("Controller Right Stick");
 
-        changed |= ui::SliderFloat("Stick Sensitivity", &tuning.controllerSensitivity, 0.05f, 2.5f, "%.2f");
+        changed |= FHBMenu::SliderFloat("Stick Sensitivity", &tuning.controllerSensitivity, 0.05f, 2.5f, "Multiplier on controller right-stick input. Higher values make direction selection more responsive.");
 
-        changed |= ui::SliderFloat("Stick Deadzone", &tuning.controllerDeadzone, 0.0f, 1.0f, "%.2f");
+        changed |= FHBMenu::SliderFloat("Stick Deadzone", &tuning.controllerDeadzone, 0.0f, 1.0f, "Minimum stick deflection required to select a direction. Increase this to reduce accidental changes from stick drift.");
 
-        changed |= ui::SliderFloat("Stick Smoothing", &tuning.controllerSmoothing, 0.0f, 0.85f, "%.2f");
+        changed |= FHBMenu::SliderFloat("Stick Smoothing", &tuning.controllerSmoothing, 0.0f, 0.85f, "Higher values smooth stick movement more but reduce responsiveness. 0 disables smoothing.");
 
         ui::Separator();
 
         ui::Text("Directional Zones");
 
-        changed |= ui::SliderInt("Top Sector (degrees)", &tuning.topSectorDegrees, 30, 240);
+        changed |= FHBMenu::SliderInt("Top Sector (degrees)", &tuning.topSectorDegrees, 30, 240, "Angular width of the top guard sector. A wider sector makes top guard easier to select.");
 
-        changed |= ui::SliderInt("Bottom Neutral Zone (degrees)", &tuning.bottomNeutralAngleDegrees, 0, 180);
+        changed |= FHBMenu::SliderInt("Bottom Neutral Zone (degrees)", &tuning.bottomNeutralAngleDegrees, 0, 180, "Width of the neutral wedge centered on downward input. 0 removes the wedge.");
 
         ui::Text("Center zone extends mouse/stick deadzones; 0%% = original behavior.");
 
-        changed |= ui::SliderInt("Center Neutral Zone (%)", &tuning.centerNeutralZonePercent, 0, 100);
+        changed |= FHBMenu::SliderInt("Center Neutral Zone (%)", &tuning.centerNeutralZonePercent, 0, 100, "Extends the existing mouse and stick deadzones by this percentage. 0 leaves the original deadzones unchanged.");
 
         ui::Separator();
 
@@ -837,7 +838,7 @@ namespace InputTrackingTuning {
 
         ui::Text("New directions must remain selected for this long. 0 = instant.");
 
-        changed |= ui::SliderInt("Direction Switch Delay (ms)", &tuning.directionSwitchDelayMs, 0, 500);
+        changed |= FHBMenu::SliderInt("Direction Switch Delay (ms)", &tuning.directionSwitchDelayMs, 0, 500, "Time a candidate direction must remain selected before switching. 0 means immediate.");
 
         ui::Separator();
 
@@ -845,7 +846,7 @@ namespace InputTrackingTuning {
 
         ui::Text("Return to Neutral when no mouse/right-stick movement is detected. 0 disables.");
 
-        changed |= ui::SliderInt("Return to Neutral After Inactivity (ms)", &tuning.neutralDecayMs, 0, 10000);
+        changed |= FHBMenu::SliderInt("Return to Neutral After Inactivity (ms)", &tuning.neutralDecayMs, 0, 10000, "Time without mouse or right-stick activity before resetting to neutral. 0 disables the reset.");
 
         if (changed) {
             Set(tuning);
